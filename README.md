@@ -79,6 +79,7 @@ Tasks can depend on other tasks, cache their input hashes, and must produce decl
 - `compile_commands.json` generated alongside the build. No global prototype modifications or monkey patches.
 - Programmatic API plus a small CLI (`--run`, `--clean`, `--jobs`, `--target`, `--rebuild`, `--dry-run`, `--verbose`, etc.).
 - Strict failures on compiler errors; never silently report a successful build after a failed compiler invocation.
+- Cross-compilation available as an option, but it requires to have Zig compiler installed on your system.
 
 ## Automatic PGO
 
@@ -139,9 +140,8 @@ and [GCC instrumentation](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Opt
 
 ## Design/limits (explicit)
 
-- **Native builds only** at present. The `arch.ts` detector reports the *host* architecture; selecting a cross-compiler triple/SDK/target sysroot is a separate feature.
 - BOLT, signed Windows resource/icon compilation, precompiled headers, unity builds, and remote/distributed caches are **not implemented yet**. Because build settings accept arbitrary compiler and linker flags, you can implement these workflows in TypeScript build scripts, but they are not automatic CLI modes.
 - Incremental MSVC include discovery assumes English `/showIncludes` diagnostics (`VSLANG=1033`); when they are not available, all project headers under configured include roots are tracked conservatively, sacrificing some incremental granularity for correctness.
-- The v2 build engine is **tested with Linux Clang and GCC, and Windows with MinGW-w64**.
+- The v2 build engine is **tested with Linux Clang and GCC, and Windows with MinGW-w64**. It should work on any machine, but it's only tested on those.
 - Projects with unusual source generation/configuration may need explicit tasks and feature defines matching their original build systems. The PocketPy example reproduces core upstream flags, but does not enable optional modules such as periphery.
 - Do not put a build directory outside the project or point it at the project root. `clean()` refuses unsafe output locations.
