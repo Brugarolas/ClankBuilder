@@ -19,6 +19,32 @@ separately provided Fire Zstd package contains a complete example.
 
 ## New in this version
 
+### Automatic PGO
+
+```typescript
+builder.setPGO(true);
+builder.setPGOTraining(['benchmarks/', 'examples/demo.py'], {
+  extensions: ['.py'], // optional; otherwise every regular file is used
+});
+await builder.build({ profile: 'release' });
+```
+
+This builds with instrumentation, runs the instrumented executable once per
+training file (directories are recursive), combines the profiles, then rebuilds
+with PGO. Add `target: 'app'` if multiple executables exist, `args: ['--batch']`
+for prefix arguments, or `args: file => ['--input', file, '--quiet']` for custom
+arguments. `cwd`, `timeoutMs` and a Clang `profdata` tool path are optional.
+
+Clang merges all raw profiles into `pgo-data/merged.profdata` using `llvm-profdata`.
+GCC/MinGW accumulates the training runs into its native per-object `.gcda` profile
+set. Both are supported for native release/relwithdebinfo builds; MSVC, clang-cl,
+Zig and cross-target matrices are unsupported. Each automatic build starts fresh
+training. Failed training or absent profiles stop before the optimized build.
+
+`--pgo auto` uses the TypeScript training configuration; `--pgo off` disables it.
+Manual `--pgo generate` / `--pgo use` remain available. `--dry-run` previews the
+pipeline without training or output changes. See [the full PGO API](../README.md#automatic-pgo).
+
 ### Pinned Git checkouts
 
 ```typescript

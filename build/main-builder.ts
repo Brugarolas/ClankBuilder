@@ -1,5 +1,5 @@
 /** Clank Builder: project configuration is ordinary TypeScript, not a second DSL. */
-import { readFile, writeFile, mkdir, rm, rename, lstat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm, rename, lstat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { stableHash } from './extended.ts';
@@ -8,10 +8,50 @@ import { detectToolchain, defaultJobs, parseZigTarget } from './src/toolchains.t
 import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, validFile } from './src/depfile.ts';
 import { displayCommand, runPool, runProcess } from './src/process.ts';
 import { discoverSources, isSubPath, validateName } from './src/sources.ts';
-import type { BuildOverrides, BuildResult, Definitions, LtoMode, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride } from './src/types.ts';
+import { normalizeArchitecture } from './arch.ts';
+import { collectFiles, findProfdata, hasProfileData, trainingFiles } from './src/pgo.ts';
+import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride } from './src/types.ts';
 
 export { sourceTree } from './src/types.ts';
-export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, BuildOverrides, BuildResult, ToolchainName, Profile, LtoMode, Definitions, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride } from './src/types.ts';
+export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, BuildOverrides, BuildResult, ToolchainName, Profile, LtoMode, PgoMode, PgoTraining, PgoTrainingOptions, Definitions, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride } from './src/types.ts';
+
+/** Name of the merged Clang profile expected in the PGO data directory. */
+export const CLANG_MERGED_PROFILE = 'merged.profdata';
+
+export function isClangDriver(tc: { name: string }): boolean {
+  return tc.name === 'clang' || tc.name === 'clang-mingw';
+}
+
+/*
+ * Profile-guided optimization flags, used for both compiling and linking.
+ *
+ * GCC writes one .gcda next to each object file and reads it back from the
+ * same place, so the generate and use builds share one output directory (the
+ * "-pgo" suffix in buildOne()). -fprofile-dir is deliberately not used: MinGW
+ * GCC appends the absolute object path (with its drive letter) to it, producing
+ * an invalid path, and every counter is silently dropped.
+ *
+ * Clang writes .profraw files into `dataDir`; they must be merged into
+ * CLANG_MERGED_PROFILE (llvm-profdata merge) before the "use" build.
+ */
+function pgoFlags(pgo: Exclude<PgoMode, true>, tc: ResolvedCompiler, dataDir: string): string[] {
+  if (!pgo) return [];
+  if (tc.family === 'msvc' || tc.name === 'clang-cl') {
+    throw new Error('PGO is supported with GCC/MinGW and Clang drivers, not MSVC-style toolchains.');
+  }
+  if (tc.name === 'zig') throw new Error('PGO is not supported with Zig; use a native GCC or Clang toolchain.');
+  const clang = isClangDriver(tc);
+  if (pgo === 'generate') {
+    return clang
+      ? [`-fprofile-generate=${dataDir}`]
+      // threads run concurrently in the instrumented binary: keep counters exact
+      : ['-fprofile-generate', '-fprofile-update=prefer-atomic'];
+  }
+  return clang
+    ? [`-fprofile-use=${join(dataDir, CLANG_MERGED_PROFILE)}`, '-Wno-profile-instr-unprofiled']
+    // -fprofile-correction tolerates counters from multi-threaded training runs
+    : ['-fprofile-use', '-fprofile-correction', '-Wno-missing-profile'];
+}
 
 interface CachedUnit { fingerprint: string; dependencies: string[]; }
 interface CacheFile { version: 2; units: Record<string, CachedUnit>; links: Record<string, string>; tasks: Record<string, string>; }
@@ -66,7 +106,7 @@ function compileOptions(tc: ResolvedCompiler, profile: Profile, lto: LtoMode, ki
     flags.push(...ltoFlags(lto, tc));
   }
   if (pic) flags.push('-fPIC');
-  if (threads && tc.targetPlatform !== 'win32') flags.push('-pthread');
+  if (threads) flags.push('-pthread');
   return flags;
 }
 
@@ -128,6 +168,15 @@ export default class ProjectBuilder {
 
   /** Return the canonical project root for tool invocation and run scripts. */
   projectRoot(): string { return this.root; }
+
+  /** Enable the complete PGO pipeline. Use a release or relwithdebinfo build. */
+  setPGO(enabled: boolean): this { this.settings.pgo = enabled; return this; }
+
+  /** Run the instrumented executable once per file; folders are expanded recursively. */
+  setPGOTraining(inputs: readonly string[], options: PgoTrainingOptions = {}): this {
+    this.settings.pgoTraining = { ...options, inputs: [...inputs] };
+    return this;
+  }
 
   /** Register an arbitrary TypeScript build task, such as code generation. */
   addTask(task: BuildTask): this {
@@ -296,7 +345,7 @@ export default class ProjectBuilder {
     return resolved;
   }
 
-  private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode): BuildUnit[] {
+  private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = []): BuildUnit[] {
     const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolve(this.root, p));
     const defines = { ...this.settings.defines, ...target.defines };
     const isMsvc = tc.family === 'msvc';
@@ -308,6 +357,7 @@ export default class ProjectBuilder {
       const compiler = kind === 'cxx' ? tc.cxxCompiler : tc.cCompiler;
       const flags = [
         ...compileOptions(tc, profile, lto, kind, target.pic ?? target.kind === 'shared', target.threads ?? this.settings.threads ?? false),
+        ...(kind === 'asm' ? [] : pgo),
         ...asDefinitions(defines, isMsvc),
         ...includePaths.map(p => isMsvc ? `/I${p}` : `-I${p}`),
         ...(this.settings.commonFlags ?? []),
@@ -323,7 +373,7 @@ export default class ProjectBuilder {
     });
   }
 
-  private linkArgs(target: Target, units: BuildUnit[], targetData: Map<string, BuildTargetData>, dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode): string[] {
+  private linkArgs(target: Target, units: BuildUnit[], targetData: Map<string, BuildTargetData>, dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = []): string[] {
     const output = outputPath(dir, target, tc);
     if (target.kind === 'static') {
       return tc.family === 'msvc'
@@ -371,7 +421,8 @@ export default class ProjectBuilder {
     return [driver, ...(isCxx ? (tc.cxxCompilerArgs ?? []) : (tc.cCompilerArgs ?? [])), ...units.map(x => x.object), ...dependencyOutputs,
       ...[...libs].flatMap(l => systemLib(l, tc)),
       ...((target.kind === 'shared') ? [platform === 'darwin' ? '-dynamiclib' : '-shared'] : []),
-      ...(threadEnabled && platform !== 'win32' ? ['-pthread'] : []), ...ltoFlags(lto, tc), ...(tc.name === 'clang' && lto && platform === 'linux' ? ['-fuse-ld=lld'] : []), ...rpath,
+      // GNU Windows drivers use winpthreads too (MSVC returned above).
+      ...(threadEnabled ? ['-pthread'] : []), ...ltoFlags(lto, tc), ...pgo, ...(tc.name === 'clang' && lto && platform === 'linux' ? ['-fuse-ld=lld'] : []), ...rpath,
       ...(target.kind === 'shared' && (tc.targetPlatform ?? process.platform) === 'win32' ? [`-Wl,--out-implib,${join(dir, 'lib', validateName(target.outputName ?? target.name) + '.dll.a')}`] : []),
       ...(this.settings.linkFlags ?? []), ...(target.linkFlags ?? []), '-o', output];
   }
@@ -381,7 +432,17 @@ export default class ProjectBuilder {
     if (command.join(' ').length < threshold) return [...command];
     const filename = join(dir, 'rsp', `${target.name}.rsp`);
     await mkdir(dirname(filename), { recursive: true });
+    // GCC, MinGW and GNU ar parse @files with libiberty's buildargv(): a backslash
+    // escapes the next character, so Windows paths must have them doubled. MSVC
+    // tools and the LLVM-based drivers (Clang, Zig) on Windows use
+    // CommandLineToArgvW-style rules instead.
+    const gnuQuoting = tc.family !== 'msvc' &&
+      !(process.platform === 'win32' && (tc.name.startsWith('clang') || tc.name === 'zig'));
     const quote = (value: string): string => {
+      if (gnuQuoting) {
+        const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return /[\s'"]/u.test(value) ? `"${escaped}"` : escaped;
+      }
       if (!/[\s"']/u.test(value)) return value;
       if (process.platform === 'win32') {
         return `"${value.replace(/(\\*)"/g, (_full, slashes: string) => slashes + slashes + '\\"').replace(/(\\+)$/g, '$1$1')}"`;
@@ -415,6 +476,7 @@ export default class ProjectBuilder {
   /** Build all registered platform targets, or a normal native build when none exist. */
   async build(options: BuildOverrides = {}): Promise<BuildResult> {
     if (!this.crossTargets.size) return await this.buildOne(options);
+    if (options.pgo ?? this.settings.pgo) throw new Error('PGO is not supported for cross-target matrices; use a native GCC or Clang build.');
     if (options.toolchain && options.toolchain !== 'zig' && options.toolchain !== 'auto') {
       throw new Error('Registered cross targets require Zig; remove --compiler or choose zig.');
     }
@@ -438,10 +500,92 @@ export default class ProjectBuilder {
     };
   }
 
+  private async buildWithPgo(
+    options: BuildOverrides, tc: ResolvedCompiler, targets: readonly Target[], dir: string, pgoDir: string,
+  ): Promise<BuildResult> {
+    const started = performance.now();
+    // Validate the compiler before compiling anything or executing training inputs.
+    pgoFlags('generate', tc, pgoDir);
+    if (tc.hostArch !== normalizeArchitecture(process.arch) || (tc.targetPlatform && tc.targetPlatform !== process.platform)) {
+      throw new Error('Automatic PGO training requires a native executable for this host.');
+    }
+    const training = options.pgoTraining ?? this.settings.pgoTraining;
+    if (!training) throw new Error('Automatic PGO requires setPGOTraining([...]) or pgoTraining.inputs.');
+    const executables = targets.filter(target => target.kind === 'executable');
+    const target = training.target ? executables.find(target => target.name === training.target) :
+      executables.length === 1 ? executables[0] : undefined;
+    if (!target) throw new Error('PGO training requires one selected executable; specify pgoTraining.target when there are multiple.');
+    if (training.timeoutMs !== undefined && (!Number.isSafeInteger(training.timeoutMs) || training.timeoutMs < 1)) {
+      throw new Error('PGO training timeoutMs must be a positive integer.');
+    }
+    const cwd = resolve(this.root, training.cwd ?? '.');
+    if (!(await lstat(cwd)).isDirectory()) throw new Error(`PGO training cwd is not a directory: ${cwd}`);
+    const files = await trainingFiles(this.root, this.outputBase, training);
+    const runs = files.map(file => ({ file, args: typeof training.args === 'function' ? [...training.args(file)] : [...(training.args ?? []), file] }));
+    const clang = isClangDriver(tc);
+    const profdata = clang ? await findProfdata(tc, this.root, training.profdata) : undefined;
+    // Keep compiler selection stable across both phases, even when configured as auto.
+    const phaseOptions = { ...options, toolchain: tc.name, toolchainDir: dirname(tc.cCompiler), rebuild: true };
+    const completedTasks = new Set<string>();
+    console.log('[PGO 1/4] Building instrumented executable');
+    const generated = await this.buildOne({ ...phaseOptions, pgo: 'generate' }, undefined, undefined, completedTasks);
+    let rawDir = join(pgoDir, 'training-<run>');
+    if (!options.dryRun) {
+      if (clang) rawDir = await mkdtemp(join(pgoDir, 'training-'));
+      else {
+        // GCC merges successive runs into the same per-object counters. Remove
+        // old counters from our owned output tree so retraining starts fresh.
+        for (const file of await collectFiles(join(dir, 'obj'), '.gcda')) await rm(file);
+      }
+    }
+    const env = { ...tc.env };
+    // Ambient profiling overrides must not redirect this build's training data.
+    for (const key of Object.keys(env)) {
+      if (/^(LLVM_PROFILE_FILE|GCOV_PREFIX|GCOV_PREFIX_STRIP|GCOV_ERROR_FILE)$/i.test(key)) delete env[key];
+    }
+    if (!clang) env.GCOV_EXIT_AT_ERROR = '1';
+    console.log(`[PGO 2/4] Training with ${runs.length} files`);
+    for (const [index, run] of runs.entries()) {
+      const command = [generated.outputs[target.name], ...run.args];
+      if (options.dryRun) { console.log(`[dry-run] ${displayCommand(command)}`); continue; }
+      if (clang) env.LLVM_PROFILE_FILE = join(rawDir, `${index}-%m-%p.profraw`);
+      console.log(`[PGO] ${index + 1}/${runs.length}: ${relative(this.root, run.file)}`);
+      try {
+        await runProcess(command, { cwd, env, printOutput: true,
+          signal: training.timeoutMs === undefined ? undefined : AbortSignal.timeout(training.timeoutMs) });
+      } catch (error) {
+        throw new Error(`PGO training failed for ${run.file}; optimized build was not started.`, { cause: error });
+      }
+    }
+    console.log('[PGO 3/4] Combining training profiles');
+    if (options.dryRun) {
+      console.log(clang ? `[dry-run] ${profdata} merge ${rawDir} -o ${join(pgoDir, CLANG_MERGED_PROFILE)}` :
+        '[dry-run] GCC accumulates training runs into the per-object .gcda profile set');
+    } else {
+      const profiles = await collectFiles(clang ? rawDir : join(dir, 'obj'), clang ? '.profraw' : '.gcda');
+      if (!profiles.length || !(await Promise.all(profiles.map(hasProfileData))).every(Boolean)) {
+        throw new Error('PGO training produced no usable profiles; optimized build was not started.');
+      }
+      if (profdata) {
+        // A directory input avoids command-line length limits for large corpora.
+        const merged = join(rawDir, CLANG_MERGED_PROFILE);
+        await runProcess([profdata, 'merge', rawDir, '-o', merged], { cwd: this.root, env: tc.env, printOutput: true });
+        if (!(await hasProfileData(merged))) throw new Error('llvm-profdata did not produce a merged profile.');
+        await rename(merged, join(pgoDir, CLANG_MERGED_PROFILE));
+      }
+    }
+    console.log('[PGO 4/4] Building optimized executable');
+    const optimized = await this.buildOne({ ...phaseOptions, pgo: 'use' }, undefined, undefined, completedTasks);
+    return { ...optimized, compiled: generated.compiled + optimized.compiled,
+      reused: generated.reused + optimized.reused, linked: generated.linked + optimized.linked,
+      durationMs: performance.now() - started };
+  }
+
   private async buildOne(
     options: BuildOverrides,
     crossTarget?: string,
     crossOptions?: CrossTargetOptions,
+    completedTasks = new Set<string>(),
   ): Promise<BuildResult> {
     const started = performance.now();
     const tc = detectToolchain(options.toolchain ?? this.settings.toolchain ?? 'auto', {
@@ -451,6 +595,8 @@ export default class ProjectBuilder {
     const profile = options.profile ?? this.settings.profile ?? 'debug';
     const lto = options.lto ?? this.settings.lto ?? false;
     if (profile === 'debug' && lto) throw new Error('LTO in debug mode is unsupported; use release or relwithdebinfo.');
+    const pgo = options.pgo ?? this.settings.pgo ?? false;
+    if (profile === 'debug' && pgo) throw new Error('PGO in debug mode is unsupported; use release or relwithdebinfo.');
     const jobs = options.jobs ?? this.settings.jobs ?? defaultJobs();
     if (!Number.isSafeInteger(jobs) || jobs < 1) throw new Error(`Invalid job count: ${jobs}`);
     const verbose = options.verbose ?? this.settings.verbose ?? false;
@@ -492,7 +638,16 @@ export default class ProjectBuilder {
       }
     }
     const targetLabel = (tc.name === 'zig' ? (tc.targetTriple ?? tc.hostArch) : tc.hostArch).replace(/[^a-zA-Z0-9_.-]/g, '_');
-    const dir = join(this.outputBase, `${profile}-${tc.name}-${targetLabel}${lto ? `-${lto}lto` : ''}`);
+    // Both PGO phases share one directory: GCC keys its profiles by object path.
+    const dir = join(this.outputBase, `${profile}-${tc.name}-${targetLabel}${lto ? `-${lto}lto` : ''}${pgo ? '-pgo' : ''}`);
+    const pgoDir = resolve(this.root, options.pgoDir ?? this.settings.pgoDir ?? join(dir, 'pgo-data'));
+    if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir);
+    const pgoArgs = pgoFlags(pgo, tc, pgoDir);
+    const profileInputs = pgo === 'use' && !options.dryRun ? (isClangDriver(tc) ?
+      [join(pgoDir, CLANG_MERGED_PROFILE)] : await collectFiles(join(dir, 'obj'), '.gcda')) : [];
+    if (pgo === 'use' && !options.dryRun && (!profileInputs.length || !(await Promise.all(profileInputs.map(hasProfileData))).every(Boolean))) {
+      throw new Error(`No usable PGO profiles; run an instrumented (--pgo generate) build and train it first.`);
+    }
     if (!options.dryRun) {
       await mkdir(this.outputBase, { recursive: true });
       const markerPath = join(this.outputBase, '.bruga-build.json');
@@ -504,13 +659,20 @@ export default class ProjectBuilder {
       } else if (existsSync(this.outputBase) && (await (await import('node:fs/promises')).readdir(this.outputBase)).length > 0) {
         throw new Error(`Refusing to use an existing unowned build directory: ${this.outputBase}`);
       } else await writeAtomic(markerPath, JSON.stringify({ root: this.root, version: 1 }) + '\n');
+      // Claim/validate the output directory before creating any PGO children.
+      // Otherwise a fresh Clang build rejects its own pgo-data as unowned.
+      if (pgo === 'generate' && isClangDriver(tc)) await mkdir(pgoDir, { recursive: true });
     }
     const cachePath = join(dir, 'cache.json');
     const cache = await loadCache(cachePath);
     const hash = new ContentFingerprints();
+    // Hash the profile set once, not once per translation unit in large GCC builds.
+    const profileKey = profileInputs.length ? [await hash.group(profileInputs, [])] : [];
     const targetData = new Map<string, BuildTargetData>();
     const taskState = new Map<string, 'visiting' | 'done'>();
     const executeTask = async (name: string): Promise<void> => {
+      // Code generation must produce identical sources for both PGO phases.
+      if (completedTasks.has(name)) return;
       const task = this.tasks.get(name);
       if (!task) throw new Error(`Unknown build task: ${name}`);
       if (taskState.get(name) === 'visiting') throw new Error(`Cyclic build task dependency at ${name}`);
@@ -544,6 +706,7 @@ export default class ProjectBuilder {
         await task.verify(context);
       }
       taskState.set(name, 'done');
+      completedTasks.add(name);
     };
     const compilationCommands: { directory: string; file: string; arguments: string[]; output: string }[] = [];
     let compiled = 0, reused = 0, linked = 0;
@@ -551,7 +714,7 @@ export default class ProjectBuilder {
       for (const task of target.tasks ?? []) await executeTask(task);
       const sources = await discoverSources(this.root, target.sources, this.outputBase);
       if (!sources.length) throw new Error(`Target ${target.name}: no source files matched`);
-      const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto);
+      const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, pgoArgs);
       const output = outputPath(dir, target, tc);
       for (const unit of units) compilationCommands.push({ directory: this.root, file: unit.source, arguments: unit.args, output: unit.object });
       const changed: BuildUnit[] = [];
@@ -559,7 +722,7 @@ export default class ProjectBuilder {
         const previous = cache.units[unit.object];
         if (options.rebuild || !previous || !(await validFile(unit.object))) { changed.push(unit); continue; }
         try {
-          const fingerprint = await hash.group(previous.dependencies, [tc.identity, ...unit.args]);
+          const fingerprint = await hash.group(previous.dependencies, [tc.identity, ...profileKey, ...unit.args]);
           if (fingerprint === previous.fingerprint) { reused++; continue; }
         } catch { /* A deleted dependency always invalidates the object. */ }
         changed.push(unit);
@@ -595,7 +758,7 @@ export default class ProjectBuilder {
           }
           dependencies.push(unit.source);
           dependencies = [...new Set(dependencies)];
-          const fingerprint = await hash.group(dependencies, [tc.identity, ...unit.args]);
+          const fingerprint = await hash.group(dependencies, [tc.identity, ...profileKey, ...unit.args]);
           cache.units[unit.object] = { fingerprint, dependencies };
           compiled++;
           if (!verbose) console.log(`  [C/C++] ${relative(this.root, unit.source)}`);
@@ -604,7 +767,7 @@ export default class ProjectBuilder {
         await writeAtomic(cachePath, JSON.stringify(cache, null, 2) + '\n');
       }
       targetData.set(target.name, { target, sources, objects: units.map(x => x.object), output });
-      const command = this.linkArgs(target, units, targetData, dir, tc, profile, lto);
+      const command = this.linkArgs(target, units, targetData, dir, tc, profile, lto, pgoArgs);
       const inputs = units.map(x => x.object);
       // Include every transitive archive/import library in the link cache key.
       // A static archive does not contain the archives it depends on.
@@ -626,7 +789,7 @@ export default class ProjectBuilder {
           if (await validFile(candidate)) inputs.push(candidate);
         }
       }
-      const linkFingerprint = options.dryRun ? '' : await hash.group(inputs, [tc.identity, ...command]);
+      const linkFingerprint = options.dryRun ? '' : await hash.group(inputs, [tc.identity, ...profileKey, ...command]);
       const importLibrary = target.kind === 'shared' && (tc.targetPlatform ?? process.platform) === 'win32'
         ? join(dir, 'lib', validateName(target.outputName ?? target.name) + (tc.family === 'msvc' ? '.lib' : '.dll.a'))
         : undefined;

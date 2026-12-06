@@ -2,6 +2,27 @@ import type { Architecture } from '../arch.ts';
 
 export type Profile = 'debug' | 'release' | 'relwithdebinfo';
 export type LtoMode = false | 'thin' | 'full';
+/** true runs instrumentation, training, merging and optimization automatically. */
+export type PgoMode = boolean | 'generate' | 'use';
+
+export interface PgoTrainingOptions {
+  /** Required when the selected build contains more than one executable. */
+  readonly target?: string;
+  /** Prefix arguments, or a callback returning the complete argv for one input. */
+  readonly args?: readonly string[] | ((file: string) => readonly string[]);
+  /** Training working directory, relative to the project root. */
+  readonly cwd?: string;
+  /** Optional file extension filter, e.g. ['.py']. Directories are recursive. */
+  readonly extensions?: readonly string[];
+  /** Optional timeout for each training invocation. */
+  readonly timeoutMs?: number;
+  /** Override llvm-profdata discovery (Clang only). */
+  readonly profdata?: string;
+}
+
+export interface PgoTraining extends PgoTrainingOptions {
+  readonly inputs: readonly string[];
+}
 export type ToolchainName = 'auto' | 'zig' | 'clang' | 'gcc' | 'clang-mingw' | 'mingw' | 'msvc' | 'clang-cl';
 export type TargetKind = 'executable' | 'static' | 'shared';
 export type Definition = string | number | boolean | null;
@@ -75,6 +96,9 @@ export interface ProjectSettings {
   toolchainDir?: string;
   profile?: Profile;
   lto?: LtoMode;
+  pgo?: PgoMode;
+  pgoDir?: string;
+  pgoTraining?: PgoTraining;
   jobs?: number;
   defines?: Definitions;
   includeDirs?: readonly string[];
@@ -94,6 +118,9 @@ export interface BuildOverrides {
   readonly toolchainDir?: string;
   readonly profile?: Profile;
   readonly lto?: LtoMode;
+  readonly pgo?: PgoMode;
+  readonly pgoDir?: string;
+  readonly pgoTraining?: PgoTraining;
   readonly jobs?: number;
   readonly rebuild?: boolean;
   readonly dryRun?: boolean;
