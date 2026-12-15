@@ -1,5 +1,5 @@
 import { delimiter } from 'node:path';
-import ProjectBuilder, { type BuildOverrides, type BuildResult, type LtoMode, type PgoMode, type Profile, type ToolchainName } from './main-builder.ts';
+import ProjectBuilder, { type BuildOverrides, type BuildResult, type LtoMode, type PgoMode, type Profile, type ToolchainName, type SchedulerOptions } from './main-builder.ts';
 import { runProcess } from './src/process.ts';
 import { toolchainDoctor } from './src/toolchains.ts';
 
@@ -14,7 +14,15 @@ export function usage(): string {
   --compiler NAME          auto | zig | clang-mingw | mingw | msvc | clang-cl | clang | gcc
   --toolchain-dir PATH     Explicit toolchain bin directory or installation prefix
   --doctor                 Diagnose compiler discovery without compiling
-  --jobs N                 Maximum parallel compile processes
+  --jobs N                 Maximum global CPU slots
+  --compile-jobs N         Maximum concurrent compilations
+  --archive-jobs N         Maximum concurrent archive actions
+  --link-jobs N            Maximum concurrent link actions
+  --task-jobs N            Maximum concurrent preparation tasks
+  --memory-mib N           Soft memory reservation budget
+  --max-load N             Optional system load threshold (POSIX)
+  --no-adaptive            Disable live memory/load feedback
+  --no-jobserver           Ignore the parent GNU make jobserver
   --lto MODE               off | thin | full
   --pgo MODE               auto | off | generate | use (auto uses configured training)
   --pgo-dir PATH           Clang profile directory (default: <build dir>/pgo-data)
@@ -42,7 +50,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
   const result: {
     toolchain?: ToolchainName; toolchainDir?: string; profile?: Profile; lto?: LtoMode;
     pgo?: PgoMode; pgoDir?: string;
-    jobs?: number; rebuild?: boolean; dryRun?: boolean; verbose?: boolean;
+    jobs?: number; scheduler?: SchedulerOptions; rebuild?: boolean; dryRun?: boolean; verbose?: boolean;
     only: string[]; clean: boolean; run: boolean; doctor: boolean; programArgs: string[];
   } = { only: [], clean: false, run: false, doctor: false, programArgs: [] };
   const requiredValue = (index: number, name: string): string => {
@@ -66,7 +74,9 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
     else if (key === '--clean') result.clean = true;
     else if (key === '--run') result.run = true;
     else if (key === '--doctor') result.doctor = true;
-    else if (['--compiler', '--toolchain-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--target'].includes(key)) {
+    else if (key === '--no-adaptive') result.scheduler = { ...result.scheduler, adaptive: false };
+    else if (key === '--no-jobserver') result.scheduler = { ...result.scheduler, jobserver: false };
+    else if (['--compiler', '--toolchain-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--memory-mib', '--max-load'].includes(key)) {
       const value = inline ?? requiredValue(i++, key);
       if (!value) throw new Error(`Empty value for ${key}`);
       if (key === '--compiler') {
@@ -79,6 +89,15 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
         const jobs = Number(value);
         if (!Number.isSafeInteger(jobs) || jobs < 1) throw new Error(`Invalid jobs: ${value}`);
         result.jobs = jobs;
+      } else if (['--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs'].includes(key)) {
+        const count = Number(value);
+        if (!Number.isSafeInteger(count) || count < 1) throw new Error(`Invalid ${key}: ${value}`);
+        const pool = key.slice(2, -5);
+        result.scheduler = { ...result.scheduler, pools: { ...result.scheduler?.pools, [pool]: count } };
+      } else if (key === '--memory-mib' || key === '--max-load') {
+        const number = Number(value);
+        if (!Number.isFinite(number) || number <= 0) throw new Error(`Invalid ${key}: ${value}`);
+        result.scheduler = { ...result.scheduler, [key === '--memory-mib' ? 'memoryMiB' : 'maxLoad']: number };
       } else if (key === '--lto') {
         if (!['off', 'thin', 'full'].includes(value)) throw new Error(`Invalid LTO mode: ${value}`);
         result.lto = value === 'off' ? false : value as LtoMode;

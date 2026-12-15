@@ -61,6 +61,10 @@ export interface Target {
   readonly pic?: boolean;
   readonly threads?: boolean;
   readonly tasks?: readonly string[];
+  /** Estimated memory reservation per compilation/link action, in MiB. */
+  readonly compileMemoryMiB?: number;
+  readonly linkMemoryMiB?: number;
+  readonly linkCpuWeight?: number;
 }
 
 export interface TaskContext {
@@ -84,9 +88,23 @@ export interface BuildTask {
   readonly inputs?: readonly string[];
   readonly outputs?: readonly string[];
   readonly version?: string;
+  readonly memoryMiB?: number;
+  readonly cpuWeight?: number;
   readonly action: (context: TaskContext) => void | Promise<void>;
   /** Called for cached tasks to validate external state before continuing. */
   readonly verify?: (context: TaskContext) => void | Promise<void>;
+}
+
+/** Global action scheduler settings. Memory estimates are soft reservations, not RSS limits. */
+export interface SchedulerOptions {
+  readonly pools?: Partial<Readonly<Record<'compile' | 'archive' | 'link' | 'task', number>>>;
+  readonly memoryMiB?: number;
+  readonly reserveMiB?: number;
+  readonly adaptive?: boolean;
+  /** Optional one-minute system load threshold (POSIX). */
+  readonly maxLoad?: number;
+  /** Honor GNU make's jobserver when available (default: true). */
+  readonly jobserver?: boolean;
 }
 
 export interface ProjectSettings {
@@ -100,6 +118,7 @@ export interface ProjectSettings {
   pgoDir?: string;
   pgoTraining?: PgoTraining;
   jobs?: number;
+  scheduler?: SchedulerOptions;
   defines?: Definitions;
   includeDirs?: readonly string[];
   commonFlags?: readonly string[];
@@ -122,6 +141,7 @@ export interface BuildOverrides {
   readonly pgoDir?: string;
   readonly pgoTraining?: PgoTraining;
   readonly jobs?: number;
+  readonly scheduler?: SchedulerOptions;
   readonly rebuild?: boolean;
   readonly dryRun?: boolean;
   readonly verbose?: boolean;
@@ -149,6 +169,7 @@ export interface BuildResult {
   readonly arch: Architecture;
   readonly buildDir: string;
   readonly runtimeBinDir?: string;
+  readonly scheduler?: import('./scheduler/scheduler.ts').SchedulerReport;
   readonly targetTriple?: string;
   readonly targetPlatform?: NodeJS.Platform;
   /** Present when this result represents multiple programmatically declared platforms. */
