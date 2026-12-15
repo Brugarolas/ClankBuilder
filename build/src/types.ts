@@ -116,6 +116,8 @@ export interface ProjectSettings {
   lto?: LtoMode;
   pgo?: PgoMode;
   pgoDir?: string;
+  /** Average static value-profile counters per site for Clang PGO generation (default: 32). */
+  pgoValueCountersPerSite?: number;
   pgoTraining?: PgoTraining;
   jobs?: number;
   scheduler?: SchedulerOptions;
@@ -139,6 +141,8 @@ export interface BuildOverrides {
   readonly lto?: LtoMode;
   readonly pgo?: PgoMode;
   readonly pgoDir?: string;
+  /** Overrides the Clang PGO instrumentation counter reservation. */
+  readonly pgoValueCountersPerSite?: number;
   readonly pgoTraining?: PgoTraining;
   readonly jobs?: number;
   readonly scheduler?: SchedulerOptions;

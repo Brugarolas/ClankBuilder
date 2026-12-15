@@ -13,7 +13,7 @@ import { BuildGraph, artifactKey } from './src/graph/build-graph.ts';
 import { schedule, type SchedulerReport } from './src/scheduler/scheduler.ts';
 import { resourcePolicy } from './src/scheduler/resources.ts';
 import { openJobserver } from './src/scheduler/jobserver.ts';
-import { collectFiles, findProfdata, hasProfileData, trainingFiles } from './src/pgo.ts';
+import { collectFiles, findProfdata, hasProfileData, trainingFiles, DEFAULT_PGO_VALUE_COUNTERS_PER_SITE, validatePgoValueCountersPerSite, clangValueProfileFlags, hasValueProfileCounterExhaustion } from './src/pgo.ts';
 import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions } from './src/types.ts';
 
 export { sourceTree } from './src/types.ts';
@@ -552,11 +552,13 @@ export default class ProjectBuilder {
     const files = await trainingFiles(this.root, this.outputBase, training);
     const runs = files.map(file => ({ file, args: typeof training.args === 'function' ? [...training.args(file)] : [...(training.args ?? []), file] }));
     const clang = isClangDriver(tc);
+    const valueCounters = validatePgoValueCountersPerSite(options.pgoValueCountersPerSite ?? this.settings.pgoValueCountersPerSite ?? DEFAULT_PGO_VALUE_COUNTERS_PER_SITE);
     const profdata = clang ? await findProfdata(tc, this.root, training.profdata) : undefined;
     // Keep compiler selection stable across both phases, even when configured as auto.
     const phaseOptions = { ...options, toolchain: tc.name, toolchainDir: dirname(tc.cCompiler), rebuild: true };
     const completedTasks = new Set<string>();
     console.log('[PGO 1/4] Building instrumented executable');
+    if (clang) console.log(`[PGO] Clang static value-profile reservation: ${valueCounters} counters/site (average)`);
     const generated = await this.buildOne({ ...phaseOptions, pgo: 'generate' }, undefined, undefined, completedTasks);
     let rawDir = join(pgoDir, 'training-<run>');
     if (!options.dryRun) {
@@ -579,11 +581,18 @@ export default class ProjectBuilder {
       if (options.dryRun) { console.log(`[dry-run] ${displayCommand(command)}`); continue; }
       if (clang) env.LLVM_PROFILE_FILE = join(rawDir, `${index}-%m-%p.profraw`);
       console.log(`[PGO] ${index + 1}/${runs.length}: ${relative(this.root, run.file)}`);
+      let result;
       try {
-        await runProcess(command, { cwd, env, printOutput: true,
+        result = await runProcess(command, { cwd, env, printOutput: true,
           signal: training.timeoutMs === undefined ? undefined : AbortSignal.timeout(training.timeoutMs) });
       } catch (error) {
         throw new Error(`PGO training failed for ${run.file}; optimized build was not started.`, { cause: error });
+      }
+      if (clang && hasValueProfileCounterExhaustion(result.stderr)) {
+        const advice = valueCounters < 256
+          ? `Retry with --pgo-value-counters-per-site ${Math.min(valueCounters * 2, 256)}.`
+          : 'The configured maximum is already in use; investigate the LLVM runtime and training environment.';
+        throw new Error(`Clang PGO value-profile counters exhausted while training ${run.file} (reservation: ${valueCounters}/site). ${advice} The incomplete profile was not merged; optimized build was not started.`);
       }
     }
     console.log('[PGO 3/4] Combining training profiles');
@@ -677,6 +686,12 @@ export default class ProjectBuilder {
     const pgoDir = resolve(this.root, options.pgoDir ?? this.settings.pgoDir ?? join(dir, 'pgo-data'));
     if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir);
     const pgoArgs = pgoFlags(pgo, tc, pgoDir);
+    // Reserve more value-profile nodes only while compiling instrumented C/C++.
+    // IR instrumentation is emitted by Clang before LTO linking, so the linker
+    // must not receive the frontend's -mllvm option.
+    const valueCounters = validatePgoValueCountersPerSite(options.pgoValueCountersPerSite ?? this.settings.pgoValueCountersPerSite ?? DEFAULT_PGO_VALUE_COUNTERS_PER_SITE);
+    const compilePgoArgs = pgo === 'generate' && isClangDriver(tc)
+      ? [...pgoArgs, ...clangValueProfileFlags(valueCounters)] : pgoArgs;
     const profileInputs = pgo === 'use' && !options.dryRun ? (isClangDriver(tc) ?
       [join(pgoDir, CLANG_MERGED_PROFILE)] : await collectFiles(join(dir, 'obj'), '.gcda')) : [];
     if (pgo === 'use' && !options.dryRun && (!profileInputs.length || !(await Promise.all(profileInputs.map(hasProfileData))).every(Boolean))) {
@@ -828,7 +843,7 @@ export default class ProjectBuilder {
       for (const target of targets) {
         const sources = await discoverSources(this.root, target.sources, this.outputBase);
         if (!sources.length) throw new Error(`Target ${target.name}: no source files matched`);
-        const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, pgoArgs);
+        const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, compilePgoArgs);
         unitsByTarget.set(target.name, units);
         targetData.set(target.name, { target, sources, objects: units.map(x => x.object), output: outputPath(dir, target, tc) });
         for (const unit of units) compilationCommands.push({ directory: this.root, file: unit.source, arguments: unit.args, output: unit.object });

@@ -1,6 +1,7 @@
 import { delimiter } from 'node:path';
 import ProjectBuilder, { type BuildOverrides, type BuildResult, type LtoMode, type PgoMode, type Profile, type ToolchainName, type SchedulerOptions } from './main-builder.ts';
 import { runProcess } from './src/process.ts';
+import { validatePgoValueCountersPerSite } from './src/pgo.ts';
 import { toolchainDoctor } from './src/toolchains.ts';
 
 export function usage(): string {
@@ -25,6 +26,7 @@ export function usage(): string {
   --no-jobserver           Ignore the parent GNU make jobserver
   --lto MODE               off | thin | full
   --pgo MODE               auto | off | generate | use (auto uses configured training)
+  --pgo-value-counters-per-site N  Clang PGO static reservation (default: 32; range: 1-256)
   --pgo-dir PATH           Clang profile directory (default: <build dir>/pgo-data)
   --target NAME            Only build a selected target and its dependencies
   --rebuild                Recompile and relink everything
@@ -49,7 +51,7 @@ export interface CliOptions extends BuildOverrides {
 export function parseCli(argv: readonly string[]): CliOptions | 'help' {
   const result: {
     toolchain?: ToolchainName; toolchainDir?: string; profile?: Profile; lto?: LtoMode;
-    pgo?: PgoMode; pgoDir?: string;
+    pgo?: PgoMode; pgoDir?: string; pgoValueCountersPerSite?: number;
     jobs?: number; scheduler?: SchedulerOptions; rebuild?: boolean; dryRun?: boolean; verbose?: boolean;
     only: string[]; clean: boolean; run: boolean; doctor: boolean; programArgs: string[];
   } = { only: [], clean: false, run: false, doctor: false, programArgs: [] };
@@ -76,7 +78,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
     else if (key === '--doctor') result.doctor = true;
     else if (key === '--no-adaptive') result.scheduler = { ...result.scheduler, adaptive: false };
     else if (key === '--no-jobserver') result.scheduler = { ...result.scheduler, jobserver: false };
-    else if (['--compiler', '--toolchain-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--memory-mib', '--max-load'].includes(key)) {
+    else if (['--compiler', '--toolchain-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--pgo-value-counters-per-site', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--memory-mib', '--max-load'].includes(key)) {
       const value = inline ?? requiredValue(i++, key);
       if (!value) throw new Error(`Empty value for ${key}`);
       if (key === '--compiler') {
@@ -105,6 +107,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
         if (!['auto', 'off', 'generate', 'use'].includes(value)) throw new Error(`Invalid PGO mode: ${value}`);
         result.pgo = value === 'auto' ? true : value === 'off' ? false : value as PgoMode;
       } else if (key === '--pgo-dir') result.pgoDir = value;
+      else if (key === '--pgo-value-counters-per-site') result.pgoValueCountersPerSite = validatePgoValueCountersPerSite(Number(value));
       else result.only.push(value);
     } else throw new Error(`Unknown argument: ${arg}`);
   }

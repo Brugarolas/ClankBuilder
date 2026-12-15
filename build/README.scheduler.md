@@ -69,3 +69,36 @@ node --experimental-strip-types --test tests/*.test.ts
 ```
 
 Run from the Clank Builder directory. Node 22.16 was used for verification. The compiler integration tests use installed native GCC or Clang (with llvm-profdata/LLD for Clang PGO+LTO); Linux is used for shared-library testing. FIFO testing needs `mkfifo`. Unsupported platform/toolchain cases skip where specified. Tested: global overlap, file dependencies, critical path, memory/pools, failure draining, FIFO tokens, large DAG, diamond archive linking, generated code, cache reuse and recovery, target selection, dry run, shared library/PIC, and automatic PGO+LTO. TinyPy's build script was type-checked, but the complete TinyPy source tree and Windows/MinGW/Bun runtime were not available here.
+
+## Clang PGO value profiling
+
+Clang instrumentation now reserves an average of 32 static value-profile nodes
+per site (`-mllvm -vp-counters-per-site=32`), instead of relying on LLVM's small
+default. The option is injected into C/C++ compilation in `--pgo generate`
+(including the instrumentation phase of `--pgo auto`), not into archive/link
+commands, assembly, the final optimized compilation, or GCC/MinGW GCC.
+Both Full LTO and ThinLTO were tested with Clang 17. Existing command fingerprints
+invalidate instrumented objects when the reservation changes.
+
+Override the average reservation using `pgoValueCountersPerSite: 64` in project
+settings, a build override of the same name, or `--pgo-value-counters-per-site 64`.
+The supported configuration range is 1–256 (default 32). This is an allocation
+budget, not a change to LLVM's runtime per-site value limit. Do not separately
+pass `-vp-counters-per-site` through C/C++ flags; LLVM rejects duplicate options.
+Larger reservations increase the size of the instrumented binary and its memory
+requirements, not the size of the final binary through this instrumentation.
+
+Automatic PGO checks the actual runtime stderr after each successful training
+invocation. If LLVM reports exhausted static counters, Clank stops before merging
+that training run or starting the optimized build and suggests a larger budget.
+Warnings remain visible. Manual training (`--pgo generate` followed by externally
+run workloads and `--pgo use`) is outside this check. Existing merged profiles from
+previous successful runs are not deleted by a failed new training run.
+
+The regression fixture exercises 128 indirect-call sites with 24 targets each.
+With Clang 17, the old one-counter reservation emits ten warnings and records
+1,152 site/target pairs; a reservation of 32 records all 3,072 without warnings.
+The tests verify that incomplete automatic profiles are rejected, flag changes
+invalidate the cached object, the final optimized build omits the reservation
+flag, and all values are present in the merged profile. Linux was used for these
+regression tests; TinyPy and Windows/MinGW remain to be tested on their real host.

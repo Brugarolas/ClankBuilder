@@ -71,3 +71,23 @@ export async function findProfdata(tc: ResolvedCompiler, root: string, override?
   }
   throw new Error('PGO with Clang requires llvm-profdata from the matching LLVM installation; set PGO training profdata to its path.');
 }
+
+/** LLVM reserves a shared pool of value-profile nodes, sized by the average per site. */
+export const DEFAULT_PGO_VALUE_COUNTERS_PER_SITE = 64;
+
+export function validatePgoValueCountersPerSite(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > 256) {
+    throw new Error('PGO value counters per site must be an integer between 1 and 256.');
+  }
+  return value;
+}
+
+/** This is a Clang frontend/backend option, not a linker option. */
+export function clangValueProfileFlags(value: number): string[] {
+  return ['-mllvm', `-vp-counters-per-site=${validatePgoValueCountersPerSite(value)}`];
+}
+
+/** Detect a lossy training run even when the instrumented executable exits successfully. */
+export function hasValueProfileCounterExhaustion(stderr: string): boolean {
+  return /LLVM Profile Warning:[^\r\n]*Running out of static counters/i.test(stderr);
+}
