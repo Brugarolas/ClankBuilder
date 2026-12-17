@@ -73,7 +73,7 @@ export async function findProfdata(tc: ResolvedCompiler, root: string, override?
 }
 
 /** LLVM reserves a shared pool of value-profile nodes, sized by the average per site. */
-export const DEFAULT_PGO_VALUE_COUNTERS_PER_SITE = 64;
+export const DEFAULT_PGO_VALUE_COUNTERS_PER_SITE = 256;
 
 export function validatePgoValueCountersPerSite(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1 || value > 256) {
