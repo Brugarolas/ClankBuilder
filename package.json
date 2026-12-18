@@ -1,6 +1,6 @@
 {
   "name": "clank-builder",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A tiny custom builder make in TypeScript because I hate dealing with old CMake setups",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -36,7 +36,7 @@
     "typescript": "^7.0.2"
   },
   "type": "module",
-  "keywords": [ "build-system","custom-builder", "project-builder" ],
+  "keywords": [ "build-system","custom-builder", "project-builder", "cpu-features" ],
   "author": "Andrés Brugarolas",
   "license": "ISC",
   "repository": {
