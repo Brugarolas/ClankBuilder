@@ -19,6 +19,15 @@ separately provided Fire Zstd package contains a complete example.
 
 ## New in this version
 
+### Automatic platform macros
+
+Clank defines `CLANK_OPERATING_SYSTEM` (`"windows"`, `"linux"`, `"macos"`, or
+`"other"`) and `CLANK_ARCHITECTURE` (`"arm64"`, `"x86_64"`, or `"other"`)
+as string literals in every C/C++ translation unit and its headers,
+including library targets. No includes or configuration are needed. Values follow
+the compiler's target, including Zig cross-compilation, and take precedence over
+project and target `defines`.
+
 ### Automatic PGO
 
 ```typescript

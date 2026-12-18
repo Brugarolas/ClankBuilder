@@ -38,6 +38,21 @@ runBuildCli(build, 'game').catch(error => {
 
 TypeScript is the actual project configuration language. You can conditionally add targets/flags, read environment variables, generate C files, perform filesystem operations, or import your own helper modules.
 
+### Automatic platform macros
+
+Every C/C++ translation unit, including library targets and their headers, receives
+these string macros automatically, without additional includes or configuration:
+
+- `CLANK_OPERATING_SYSTEM`: `"windows"`, `"linux"`, `"macos"`, or `"other"`.
+- `CLANK_ARCHITECTURE`: `"arm64"`, `"x86_64"`, or `"other"`.
+
+The values describe the compiler's target platform, including registered Zig cross
+targets. Clank supplies these definitions after project and target `defines`.
+
+```c
+printf("Platform: %s / %s\n", CLANK_OPERATING_SYSTEM, CLANK_ARCHITECTURE);
+```
+
 ### Code-generation tasks
 
 ```ts

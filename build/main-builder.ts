@@ -364,7 +364,14 @@ export default class ProjectBuilder {
 
   private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = []): BuildUnit[] {
     const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolve(this.root, p));
-    const defines = { ...this.settings.defines, ...target.defines };
+    const platform = tc.targetPlatform ?? process.platform;
+    const operatingSystem = platform === 'win32' ? 'windows' : platform === 'linux' ? 'linux' : platform === 'darwin' ? 'macos' : 'other';
+    const architecture = tc.hostArch === 'arm64' ? 'arm64' : tc.hostArch === 'x64' ? 'x86_64' : 'other';
+    const defines = {
+      ...this.settings.defines, ...target.defines,
+      CLANK_OPERATING_SYSTEM: JSON.stringify(operatingSystem),
+      CLANK_ARCHITECTURE: JSON.stringify(architecture),
+    };
     const isMsvc = tc.family === 'msvc';
     return sources.map(source => {
       const kind = compileKind(source);
