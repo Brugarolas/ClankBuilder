@@ -13,7 +13,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ProjectBuilder, { sourceTree, parseCli, runBuildCli } from './index.ts';
+import ProjectBuilder, { sourceTree, parseCli, runBuildCli, type Definitions } from './index.ts';
 
 const ZSTD_TARGETS = [
   'x86_64-windows-gnu',
@@ -27,7 +27,8 @@ const ZSTD_TARGETS = [
 ] as const;
 
 // Upstream static libraries disable multithreading by default.
-const MULTITHREADED = false;
+const MULTITHREADED_STATIC = false;
+const MULTITHREADED_SHARED = true;
 const ENABLE_X86_ASM = true;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,25 +61,43 @@ const builder = new ProjectBuilder({
     DEBUGLEVEL: 0,
     ZSTD_LEGACY_SUPPORT: 0,
     ZSTD_LIB_DEPRECATED: 0,
-    ...(MULTITHREADED ? { ZSTD_MULTITHREAD: 1 } : {}),
   },
 });
 
-builder.addStaticLibrary('zstd', {
+builder.addStaticLibrary('zstd_static', {
   sources,
-  threads: MULTITHREADED,
+  outputName: 'zstd',
+  threads: MULTITHREADED_STATIC,
+  defines: MULTITHREADED_STATIC ? { ZSTD_MULTITHREAD: 1 } : {},
+});
+
+builder.addSharedLibrary('zstd_shared', {
+  sources,
+  outputName: 'zstd',
+  threads: MULTITHREADED_SHARED,
+  defines: MULTITHREADED_SHARED ? { ZSTD_MULTITHREAD: 1 } : {},
 });
 
 for (const triple of ZSTD_TARGETS) {
   const x86_64 = triple.startsWith('x86_64-');
   const useAsm = ENABLE_X86_ASM && x86_64;
+  const windows = triple.includes('-windows-');
+  const targetSources = useAsm ? [...sources, 'lib/decompress/huf_decompress_amd64.S'] : sources;
+  const asmDefines: Definitions = useAsm ? {} : { ZSTD_DISABLE_ASM: 1 };
   builder.addCrossTarget(triple, {
     targets: {
-      zstd: {
-        sources: useAsm ? [...sources, 'lib/decompress/huf_decompress_amd64.S'] : sources,
-        defines: useAsm ? {} : { ZSTD_DISABLE_ASM: 1 },
+      zstd_static: {
+        sources: targetSources,
+        defines: asmDefines,
         // Position-independent code permits static linking into shared FFI libraries.
-        pic: !triple.includes('-windows-'),
+        pic: !windows,
+      },
+      zstd_shared: {
+        sources: targetSources,
+        outputName: windows ? 'libzstd' : 'zstd',
+        defines: { ...asmDefines, ...(windows ? { ZSTD_DLL_EXPORT: 1 } : {}) },
+        cFlags: windows ? [] : ['-fvisibility=hidden'],
+        pic: !windows,
       },
     },
   });

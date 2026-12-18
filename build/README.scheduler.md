@@ -56,7 +56,16 @@ Targets may override `compileMemoryMiB`, `linkMemoryMiB` and `linkCpuWeight`. Bu
 
 These are scheduling estimates, not measured per-process RSS or enforced memory/thread limits. If no action fits and nothing is running, one action runs alone with a warning instead of deadlocking. Compiler/linker internal threading is not controlled by the scheduler. Live load checks are meaningful on POSIX, not Windows. FIFO jobserver tokens are returned on completion and ordinary failures; abrupt termination is not handled by a dedicated signal supervisor. Inherited anonymous pipe and Windows semaphore jobservers fall back to serial execution; they are not full protocol implementations.
 
-The existing cache schema version remains 2, with an optional `timings` object containing an exponential moving average of successful actual action durations (70% previous, 30% new). Cache hits do not replace measurements. Cache writes are grouped at preparation/final phase boundaries, including after a normal action failure. An interruption marker invalidates a potentially inconsistent cache after a process interruption. This is not an inter-process lock: never run simultaneous independent Clank invocations against the same output directory.
+Cache schema v3 includes persistent file hashes, directory listings and output
+fingerprints, plus an optional `timings` object containing an exponential moving
+average of successful actual action durations (70% previous, 30% new). Cache hits
+do not replace measurements. Cache writes are grouped at preparation/final phase
+boundaries, including after a normal action failure. An interruption marker
+invalidates potentially inconsistent metadata and bypasses artifact restoration.
+A process lock beside the output directory covers the complete build, PGO or
+cross-target pipeline and `clean()`. A second writer is rejected; dead local lock
+owners are recovered on the next invocation. The independent `.clank-cache/`
+artifact store uses atomic entry/blob commits and survives `clean()`.
 
 `BuildResult.scheduler` reports total completed actions, peak active actions, peak reserved CPU slots and peak reserved MiB (aggregated across stages for PGO and cross-target matrices). Active actions include cache checks; these figures are not measured system CPU usage or RSS. `--verbose` prints the peak report. Timings are local to the build configuration. Existing limitations in toolchain detection, profile formats, dependency scanning and system-library discovery remain.
 
@@ -72,8 +81,8 @@ Run from the Clank Builder directory. Node 22.16 was used for verification. The 
 
 ## Clang PGO value profiling
 
-Clang instrumentation now reserves an average of 32 static value-profile nodes
-per site (`-mllvm -vp-counters-per-site=32`), instead of relying on LLVM's small
+Clang instrumentation now reserves an average of 256 static value-profile nodes
+per site (`-mllvm -vp-counters-per-site=256`), instead of relying on LLVM's small
 default. The option is injected into C/C++ compilation in `--pgo generate`
 (including the instrumentation phase of `--pgo auto`), not into archive/link
 commands, assembly, the final optimized compilation, or GCC/MinGW GCC.
@@ -82,7 +91,7 @@ invalidate instrumented objects when the reservation changes.
 
 Override the average reservation using `pgoValueCountersPerSite: 64` in project
 settings, a build override of the same name, or `--pgo-value-counters-per-site 64`.
-The supported configuration range is 1–256 (default 32). This is an allocation
+The supported configuration range is 1–256 (default 256). This is an allocation
 budget, not a change to LLVM's runtime per-site value limit. Do not separately
 pass `-vp-counters-per-site` through C/C++ flags; LLVM rejects duplicate options.
 Larger reservations increase the size of the instrumented binary and its memory

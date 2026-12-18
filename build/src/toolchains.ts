@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, statSync, readdirSync } from 'node:fs';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { availableParallelism, cpus } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -124,6 +124,13 @@ function probe(executable: string, args: readonly string[], env: NodeJS.ProcessE
   } catch { return undefined; }
 }
 
+/** Resolve a tool from the selected Apple developer installation. */
+export function findAppleTool(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (process.platform !== 'darwin') return undefined;
+  const found = probe('/usr/bin/xcrun', ['--find', name], env)?.trim();
+  return found && isFile(found) ? found : undefined;
+}
+
 function isWindowsGnuTriple(triple: string): boolean {
   return /(?:mingw|w64.*(?:mingw|windows)|windows-gnu)/i.test(triple);
 }
@@ -141,23 +148,40 @@ function compilerCandidate(
   bin: string, platform: NodeJS.Platform, baseEnv: NodeJS.ProcessEnv, nativeArch: Architecture,
 ): ResolvedCompiler | undefined {
   const clang = name === 'clang' || name === 'clang-mingw';
-  const cc = toolIn(bin, clang ? ['clang', 'x86_64-w64-mingw32-clang'] : ['gcc', 'x86_64-w64-mingw32-gcc'], platform);
-  const cxx = toolIn(bin, clang ? ['clang++', 'x86_64-w64-mingw32-clang++'] : ['g++', 'x86_64-w64-mingw32-g++'], platform);
-  const ar = toolIn(bin, clang ? ['llvm-ar', 'ar', 'x86_64-w64-mingw32-ar'] : ['gcc-ar', 'ar', 'x86_64-w64-mingw32-ar'], platform);
-  if (!cc || !cxx || !ar) return undefined;
+  const pairs: [string, string][] = clang ? [['clang', 'clang++'], ['x86_64-w64-mingw32-clang', 'x86_64-w64-mingw32-clang++']]
+    : [['gcc', 'g++'], ['x86_64-w64-mingw32-gcc', 'x86_64-w64-mingw32-g++']];
+  if (!clang && platform !== 'win32') {
+    try {
+      const versions = readdirSync(bin).filter(file => /^gcc-\d+(?:\.\d+)*$/.test(file))
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const cc of versions) pairs.push([cc, cc.replace(/^gcc/, 'g++')]);
+    } catch { /* Missing search directory. */ }
+  }
   const env = envWithToolchain(baseEnv, bin, platform);
-  const triple = probe(cc, ['-dumpmachine'], env);
-  if (!triple || (platform === 'win32' &&
-    (!isWindowsGnuTriple(triple) || !matchesHostTriple(triple, nativeArch)))) return undefined;
-  const version = probe(cc, ['--version'], env);
-  if (!version) return undefined;
-  const actualName = platform === 'win32' ? (clang ? 'clang-mingw' : 'mingw') : (clang ? 'clang' : 'gcc');
-  const compiledArch = normalizeArchitecture(triple.trim().split('-')[0]);
-  return {
-    name: actualName, family: 'gnu', cCompiler: cc, cxxCompiler: cxx, linker: cxx, librarian: ar,
-    env, hostArch: compiledArch === 'unknown' ? nativeArch : compiledArch, runtimeBinDir: bin, targetTriple: triple.trim().split(/\s+/)[0],
-    identity: stableHash(JSON.stringify({ cc, cxx, ar, version, triple, platform, bin })),
-  };
+  for (const [ccName, cxxName] of pairs) {
+    const cc = toolIn(bin, [ccName], platform), cxx = toolIn(bin, [cxxName], platform);
+    const suffix = ccName.match(/^gcc(-[\d.]+)$/)?.[1] ?? '';
+    const ar = toolIn(bin, clang ? ['llvm-ar', 'ar', 'x86_64-w64-mingw32-ar'] : [`gcc-ar${suffix}`, 'gcc-ar', 'ar', 'x86_64-w64-mingw32-ar'], platform);
+    if (!cc || !cxx || !ar) continue;
+    const version = probe(cc, ['--version'], env);
+    // macOS's /usr/bin/gcc is Clang: GNU PGO flags/data formats would be wrong.
+    if (!version || (!clang && /clang/i.test(version))) continue;
+    const triple = probe(cc, ['-dumpmachine'], env);
+    if (!triple || (platform === 'win32' &&
+      (!isWindowsGnuTriple(triple) || !matchesHostTriple(triple, nativeArch)))) continue;
+    const appleLibtool = platform === 'darwin' && !/GNU|LLVM/i.test(probe(ar, ['--version'], env) ?? '')
+      ? toolIn(bin, ['libtool'], platform) ?? findAppleTool('libtool', env) : undefined;
+    const librarian = appleLibtool ?? ar;
+    const actualName = platform === 'win32' ? (clang ? 'clang-mingw' : 'mingw') : (clang ? 'clang' : 'gcc');
+    const compiledArch = normalizeArchitecture(triple.trim().split('-')[0]);
+    return {
+      name: actualName, family: 'gnu', cCompiler: cc, cxxCompiler: cxx, linker: cxx, librarian,
+      librarianStyle: appleLibtool ? 'apple-libtool' : 'ar',
+      env, hostArch: compiledArch === 'unknown' ? nativeArch : compiledArch, runtimeBinDir: bin, targetTriple: triple.trim().split(/\s+/)[0],
+      identity: stableHash(JSON.stringify({ cc, cxx, librarian, version, triple, platform, bin })),
+    };
+  }
+  return undefined;
 }
 
 /** Normalize and validate user-supplied Zig targets without invoking a shell. */

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import ProjectBuilder, { sourceTree, type ToolchainName } from '../main-builder.ts';
+import { detectToolchain, findAppleTool } from '../src/toolchains.ts';
 
 async function fixture(compiler: ToolchainName) {
   const root = await mkdtemp(join(tmpdir(), 'clank-integration-'));
@@ -27,9 +28,10 @@ async function fixture(compiler: ToolchainName) {
   builder.setPGOTraining(['benchmarks'], { target: 'app', extensions: ['.txt'] });
   return { root, builder, put };
 }
-const available = (compiler: string) => spawnSync(compiler, ['--version'], { stdio: 'ignore' }).status === 0;
+const available = (compiler: ToolchainName) => { try { detectToolchain(compiler); return true; } catch { return false; } };
+const hasProfdata = spawnSync('llvm-profdata', ['--version'], { stdio: 'ignore' }).status === 0 || !!findAppleTool('llvm-profdata');
 for (const compiler of ['gcc', 'clang'] as const) {
-  test(`${compiler}: parallel diamond, generated sources, incremental, target selection, PGO+LTO`, { skip: process.platform === 'win32' || !available(compiler) || (compiler === 'clang' && !available('llvm-profdata')) }, async () => {
+  test(`${compiler}: parallel diamond, generated sources, incremental, target selection, PGO+LTO`, { skip: process.platform === 'win32' || !available(compiler) || (compiler === 'clang' && !hasProfdata) }, async () => {
     const { root, builder, put } = await fixture(compiler);
     try {
       const first = await builder.build({ only: ['app'] });
@@ -50,7 +52,9 @@ for (const compiler of ['gcc', 'clang'] as const) {
       await put('src/b.c', 'broken C');
       await assert.rejects(builder.build());
       await put('src/b.c', 'int d1(void); int b(void) { return d1(); }\n');
-      const recovered = await builder.build(); assert.equal(recovered.compiled, 1); assert.equal(spawnSync(recovered.outputs.app).status, 0);
+      const recovered = await builder.build();
+      assert.equal(recovered.compiled, 0); assert.equal(recovered.incremental!.restoredObjects, 1);
+      assert.equal(spawnSync(recovered.outputs.app).status, 0);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 }

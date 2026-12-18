@@ -1,12 +1,16 @@
 /** Clank Builder: project configuration is ordinary TypeScript, not a second DSL. */
 import { readFile, writeFile, mkdir, mkdtemp, rm, rename, lstat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { stableHash } from './extended.ts';
 import { existsSync } from 'node:fs';
 import { detectToolchain, defaultJobs, parseZigTarget } from './src/toolchains.ts';
-import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, validFile } from './src/depfile.ts';
-import { displayCommand, runProcess } from './src/process.ts';
+import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, validFile, type FileDigest } from './src/depfile.ts';
+import { ArtifactCache } from './src/artifact-cache.ts';
+import { acquireBuildLock } from './src/build-lock.ts';
+import { IncludeState, parseIncludeSearch, type DirectoryDigest } from './src/include-state.ts';
+import { CommandError, displayCommand, runProcess } from './src/process.ts';
 import { discoverSources, isSubPath, validateName } from './src/sources.ts';
 import { normalizeArchitecture } from './arch.ts';
 import { BuildGraph, artifactKey } from './src/graph/build-graph.ts';
@@ -14,10 +18,10 @@ import { schedule, type SchedulerReport } from './src/scheduler/scheduler.ts';
 import { resourcePolicy } from './src/scheduler/resources.ts';
 import { openJobserver } from './src/scheduler/jobserver.ts';
 import { collectFiles, findProfdata, hasProfileData, trainingFiles, DEFAULT_PGO_VALUE_COUNTERS_PER_SITE, validatePgoValueCountersPerSite, clangValueProfileFlags, hasValueProfileCounterExhaustion } from './src/pgo.ts';
-import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions } from './src/types.ts';
+import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalReport } from './src/types.ts';
 
 export { sourceTree } from './src/types.ts';
-export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, BuildOverrides, BuildResult, ToolchainName, Profile, LtoMode, PgoMode, PgoTraining, PgoTrainingOptions, Definitions, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions } from './src/types.ts';
+export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, BuildOverrides, BuildResult, ToolchainName, Profile, LtoMode, PgoMode, PgoTraining, PgoTrainingOptions, Definitions, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalCacheOptions, IncrementalReport } from './src/types.ts';
 
 /** Name of the merged Clang profile expected in the PGO data directory. */
 export const CLANG_MERGED_PROFILE = 'merged.profdata';
@@ -57,12 +61,32 @@ function pgoFlags(pgo: Exclude<PgoMode, true>, tc: ResolvedCompiler, dataDir: st
     : ['-fprofile-use', '-fprofile-correction', '-Wno-missing-profile'];
 }
 
-interface CachedUnit { fingerprint: string; dependencies: string[]; }
-interface CacheFile { version: 2; units: Record<string, CachedUnit>; links: Record<string, string>; tasks: Record<string, string>; timings?: Record<string, number>; }
+interface CachedAction { fingerprint: string; outputFingerprint: string; }
+interface CachedUnit extends CachedAction { dependencies: string[]; searchPaths: string[]; searchFingerprint: string; }
+interface CacheFile { version: 3; units: Record<string, CachedUnit>; links: Record<string, CachedAction>; tasks: Record<string, CachedAction>; files: Record<string, FileDigest>; directories: Record<string, DirectoryDigest>; timings?: Record<string, number>; }
 interface BuildUnit { source: string; object: string; depfile: string; args: string[]; includes: string[]; }
 interface BuildTargetData { target: Target; sources: string[]; objects: string[]; output: string; }
 
-const EMPTY_CACHE = (): CacheFile => ({ version: 2, units: {}, links: {}, tasks: {}, timings: {} });
+const EMPTY_CACHE = (): CacheFile => ({ version: 3, units: {}, links: {}, tasks: {}, files: {}, directories: {}, timings: {} });
+
+function mergeIncremental(...reports: (IncrementalReport | undefined)[]): IncrementalReport {
+  return reports.reduce<IncrementalReport>((a, b) => b ? {
+    hashedFiles: a.hashedFiles + b.hashedFiles, reusedHashes: a.reusedHashes + b.reusedHashes,
+    bytesRead: a.bytesRead + b.bytesRead, restoredObjects: a.restoredObjects + b.restoredObjects,
+    restoredLinks: a.restoredLinks + b.restoredLinks,
+  } : a, { hashedFiles: 0, reusedHashes: 0, bytesRead: 0, restoredObjects: 0, restoredLinks: 0 });
+}
+
+const COMPILER_ENV = ['PATH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'INCLUDE',
+  'LIB', 'LIBPATH', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'IPHONEOS_DEPLOYMENT_TARGET', 'TVOS_DEPLOYMENT_TARGET',
+  'WATCHOS_DEPLOYMENT_TARGET', 'SOURCE_DATE_EPOCH', 'GCC_EXEC_PREFIX', 'COMPILER_PATH', 'CL', '_CL_', 'LINK', '_LINK_',
+  'CCC_OVERRIDE_OPTIONS', 'DEVELOPER_DIR', 'VCToolsInstallDir', 'WindowsSdkDir', 'LANG', 'LC_ALL', 'LC_MESSAGES'];
+
+function environmentKey(env: NodeJS.ProcessEnv, names: readonly string[]): string {
+  const values = [...new Set(names)].sort().map(name => [name, Object.entries(env).find(([key]) =>
+    process.platform === 'win32' ? key.toLowerCase() === name.toLowerCase() : key === name)?.[1] ?? null]);
+  return stableHash(JSON.stringify(values));
+}
 
 function mergeReports(...reports: (SchedulerReport | undefined)[]): SchedulerReport {
   return reports.reduce<SchedulerReport>((a, b) => b ? {
@@ -134,8 +158,16 @@ function outputPath(dir: string, target: Target, tc: ResolvedCompiler): string {
 async function loadCache(path: string): Promise<CacheFile> {
   try {
     const json: unknown = JSON.parse(await readFile(path, 'utf8'));
-    if (json && typeof json === 'object' && (json as CacheFile).version === 2 && (json as CacheFile).units && (json as CacheFile).links && (json as CacheFile).tasks) {
-      return json as CacheFile;
+    if (json && typeof json === 'object' && (json as CacheFile).version === 3) {
+      const cache = json as CacheFile;
+      cache.directories ??= {};
+      const records = [cache.units, cache.links, cache.tasks, cache.files, cache.directories];
+      const validAction = (value: CachedAction): boolean => value && typeof value.fingerprint === 'string' && typeof value.outputFingerprint === 'string';
+      if (records.every(value => value && typeof value === 'object' && !Array.isArray(value)) &&
+          Object.values(cache.links).every(validAction) && Object.values(cache.tasks).every(validAction) &&
+          Object.values(cache.units).every(value => validAction(value) &&
+            Array.isArray(value.dependencies) && value.dependencies.every(x => typeof x === 'string') &&
+            Array.isArray(value.searchPaths) && value.searchPaths.every(x => typeof x === 'string') && typeof value.searchFingerprint === 'string')) return cache;
     }
   } catch { /* A corrupt cache only causes a rebuild. */ }
   return EMPTY_CACHE();
@@ -143,9 +175,14 @@ async function loadCache(path: string): Promise<CacheFile> {
 
 async function writeAtomic(path: string, value: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
+  const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, value, 'utf8');
   await rename(tmp, path);
+}
+
+async function writeIfChanged(path: string, value: string): Promise<void> {
+  try { if (await readFile(path, 'utf8') === value) return; } catch { /* New output. */ }
+  await writeAtomic(path, value);
 }
 
 function systemLib(value: string, tc: ResolvedCompiler): string[] {
@@ -392,7 +429,7 @@ export default class ProjectBuilder {
       const driverArgs = kind === 'cxx' ? (tc.cxxCompilerArgs ?? []) : (tc.cCompilerArgs ?? []);
       const args = isMsvc
         ? [compiler, ...driverArgs, ...flags, '/c', source, `/Fo${object}`]
-        : [compiler, ...driverArgs, ...flags, '-MMD', '-MF', depfile, '-MT', object, '-c', source, '-o', object];
+        : [compiler, ...driverArgs, ...flags, '-MD', '-MF', depfile, '-MT', object, '-c', source, '-o', object];
       return { source, object, depfile, args, includes: includePaths };
     });
   }
@@ -400,6 +437,7 @@ export default class ProjectBuilder {
   private linkArgs(target: Target, units: BuildUnit[], targetData: Map<string, BuildTargetData>, dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = []): string[] {
     const output = outputPath(dir, target, tc);
     if (target.kind === 'static') {
+      if (tc.librarianStyle === 'apple-libtool') return [tc.librarian, '-static', '-D', '-o', output, ...units.map(unit => unit.object)];
       return tc.family === 'msvc'
         ? [tc.librarian, '/NOLOGO', `/OUT:${output}`, ...units.map(x => x.object)]
         : [tc.librarian, ...(tc.librarianArgs ?? []), 'rcs', output, ...units.map(x => x.object)];
@@ -466,6 +504,12 @@ export default class ProjectBuilder {
     if (command.join(' ').length < threshold) return [...command];
     const filename = join(dir, 'rsp', `${target.name}.rsp`);
     await mkdir(dirname(filename), { recursive: true });
+    if (target.kind === 'static' && tc.librarianStyle === 'apple-libtool') {
+      const objects = command.slice(5);
+      if (objects.some(path => /[\r\n]/.test(path))) throw new Error('Apple libtool filelists cannot contain newline characters in object paths');
+      await writeFile(filename, objects.join('\n') + '\n');
+      return [...command.slice(0, 5), '-filelist', filename];
+    }
     // GCC, MinGW and GNU ar parse @files with libiberty's buildargv(): a backslash
     // escapes the next character, so Windows paths must have them doubled. MSVC
     // tools and the LLVM-based drivers (Clang, Zig) on Windows use
@@ -495,6 +539,11 @@ export default class ProjectBuilder {
   }
 
   async clean(): Promise<void> {
+    const release = await acquireBuildLock(this.outputBase);
+    try { await this.cleanUnlocked(); } finally { await release(); }
+  }
+
+  private async cleanUnlocked(): Promise<void> {
     if (!isSubPath(this.root, this.outputBase)) throw new Error('Unsafe clean path');
     if (!(await validFile(join(this.outputBase, '.bruga-build.json')))) {
       if (!existsSync(this.outputBase)) return;
@@ -509,6 +558,12 @@ export default class ProjectBuilder {
 
   /** Build all registered platform targets, or a normal native build when none exist. */
   async build(options: BuildOverrides = {}): Promise<BuildResult> {
+    if (options.dryRun) return await this.buildUnlocked(options);
+    const release = await acquireBuildLock(this.outputBase);
+    try { return await this.buildUnlocked(options); } finally { await release(); }
+  }
+
+  private async buildUnlocked(options: BuildOverrides): Promise<BuildResult> {
     if (!this.crossTargets.size) return await this.buildOne(options);
     if (options.pgo ?? this.settings.pgo) throw new Error('PGO is not supported for cross-target matrices; use a native GCC or Clang build.');
     if (options.toolchain && options.toolchain !== 'zig' && options.toolchain !== 'auto') {
@@ -532,7 +587,7 @@ export default class ProjectBuilder {
     return {
       outputs, compiled, reused, linked, durationMs: performance.now() - started,
       toolchain: 'zig', arch: 'unknown', buildDir: this.outputBase,
-      crossTargets: results, scheduler,
+      crossTargets: results, scheduler, incremental: mergeIncremental(...Object.values(results).map(result => result.incremental)),
     };
   }
 
@@ -556,7 +611,9 @@ export default class ProjectBuilder {
     }
     const cwd = resolve(this.root, training.cwd ?? '.');
     if (!(await lstat(cwd)).isDirectory()) throw new Error(`PGO training cwd is not a directory: ${cwd}`);
-    const files = await trainingFiles(this.root, this.outputBase, training);
+    const cacheDirectory = resolve(this.root, (options.cache && options.cache.directory) ||
+      (this.settings.cache && this.settings.cache.directory) || '.clank-cache');
+    const files = await trainingFiles(this.root, this.outputBase, training, [cacheDirectory]);
     const runs = files.map(file => ({ file, args: typeof training.args === 'function' ? [...training.args(file)] : [...(training.args ?? []), file] }));
     const clang = isClangDriver(tc);
     const valueCounters = validatePgoValueCountersPerSite(options.pgoValueCountersPerSite ?? this.settings.pgoValueCountersPerSite ?? DEFAULT_PGO_VALUE_COUNTERS_PER_SITE);
@@ -624,7 +681,8 @@ export default class ProjectBuilder {
     return { ...optimized, compiled: generated.compiled + optimized.compiled,
       reused: generated.reused + optimized.reused, linked: generated.linked + optimized.linked,
       durationMs: performance.now() - started,
-      scheduler: mergeReports(generated.scheduler, optimized.scheduler) };
+      scheduler: mergeReports(generated.scheduler, optimized.scheduler),
+      incremental: mergeIncremental(generated.incremental, optimized.incremental) };
   }
 
   private async buildOne(
@@ -725,7 +783,21 @@ export default class ProjectBuilder {
     // Never trust a previous fingerprint after a process died while replacing an artifact.
     const cache = interrupted ? EMPTY_CACHE() : await loadCache(cachePath);
     if (interrupted) console.warn('[cache] Interrupted build detected; rebuilding this configuration.');
-    const hash = new ContentFingerprints();
+    const cacheOptions = options.cache === false || (options.cache === undefined && this.settings.cache === false)
+      ? false : { ...(this.settings.cache || {}), ...(options.cache || {}) };
+    const cacheEnabled = cacheOptions !== false;
+    const cacheDirectory = resolve(this.root, (cacheOptions && cacheOptions.directory) || '.clank-cache');
+    const hash = new ContentFingerprints(cache.files, cacheEnabled && (cacheOptions ? cacheOptions.trustFileMetadata !== false : true));
+    const includeState = new IncludeState(new Set([this.outputBase, cacheDirectory, `${this.outputBase}.clank-lock`]), cache.directories,
+      cacheEnabled && cacheOptions.trustFileMetadata !== false);
+    const artifacts = cacheEnabled && !pgo && tc.family === 'gnu' ? new ArtifactCache(cacheDirectory) : undefined;
+    const envKey = environmentKey(tc.env, [...COMPILER_ENV, ...(cacheOptions ? cacheOptions.envInputs ?? [] : [])]);
+    const toolFiles = [...new Set([tc.cCompiler, tc.cxxCompiler, tc.linker, tc.librarian])];
+    const toolKey = await hash.group(toolFiles, ['incremental-v3', this.root, tc.identity, envKey]);
+    let restoredObjects = 0, restoredLinks = 0;
+    const explain = (label: string, reason: string): void => {
+      if (options.explain ?? this.settings.explain ?? verbose) console.log(`[explain] ${label}: ${reason}`);
+    };
     // Hash the profile set once, not once per translation unit in large GCC builds.
     const profileKey = profileInputs.length ? [await hash.group(profileInputs, [])] : [];
     const targetData = new Map<string, BuildTargetData>();
@@ -752,9 +824,11 @@ export default class ProjectBuilder {
       dirty = true;
     } };
     const flush = async (): Promise<void> => {
-      if (dirty && !options.dryRun) {
+      if ((dirty || hash.changed || includeState.changed) && !options.dryRun) {
         await writeAtomic(cachePath, JSON.stringify(cache, null, 2) + '\n');
         dirty = false;
+        hash.changed = false;
+        includeState.changed = false;
       }
     };
     const compilationCommands: { directory: string; file: string; arguments: string[]; output: string }[] = [];
@@ -787,7 +861,7 @@ export default class ProjectBuilder {
       const id = `task:${name}`;
       const outputs = (task.outputs ?? []).map(p => resolve(this.root, p));
       for (const output of outputs) taskOutputs.add(artifactKey(output));
-      const inputs = (task.inputs ?? []).map(p => resolve(this.root, p));
+      const inputs = [...(task.inputs ?? []), ...(task.tools ?? [])].map(p => resolve(this.root, p));
       for (const dep of task.dependencies ?? []) {
         for (const path of this.tasks.get(dep)?.outputs ?? []) inputs.push(resolve(this.root, path));
       }
@@ -796,13 +870,18 @@ export default class ProjectBuilder {
         resources: { pool: 'task', cpu: task.cpuWeight ?? 1, memoryMiB: task.memoryMiB ?? 256 }, estimateMs: estimate(id, 500),
         run: async () => {
           if (options.dryRun) { console.log(`[dry-run] task: ${name}`); completedTasks.add(name); return; }
-          const fingerprint = await hash.group(inputs, [task.name, task.version ?? '0', ...outputs]);
-          const validOutputs = outputs.length > 0 && (await Promise.all(outputs.map(validFile))).every(Boolean);
+          const fingerprint = await hash.group(inputs, [task.name, task.version ?? '0', task.action.toString(),
+            environmentKey(tc.env, [...COMPILER_ENV, ...(task.envInputs ?? [])]), ...outputs]);
+          let outputFingerprint = '';
+          try { if (outputs.length) outputFingerprint = await hash.outputs(outputs); } catch { /* Missing output. */ }
+          const previousTask = cache.tasks[name];
+          const validOutputs = outputFingerprint !== '' && previousTask?.outputFingerprint === outputFingerprint;
           const context: TaskContext = {
             rootDir: this.root, buildDir: dir, env: tc.env,
             run: async (argv, cwd) => { await runProcess(argv, { cwd: cwd ?? this.root, env: tc.env, printOutput: verbose }); },
           };
-          if (options.rebuild || !validOutputs || cache.tasks[name] !== fingerprint) {
+          if (options.rebuild || !validOutputs || previousTask?.fingerprint !== fingerprint) {
+            explain(`task ${name}`, options.rebuild ? 'forced rebuild' : !validOutputs ? 'output missing, modified, or not cached' : 'callback, inputs, tools, version, or environment changed');
             await beforeMutation();
             delete cache.tasks[name]; dirty = true;
             if (verbose) console.log(`[task] ${name}`);
@@ -813,7 +892,7 @@ export default class ProjectBuilder {
               if (!(await validFile(output))) throw new Error(`Task ${name} did not produce ${output}`);
               hash.invalidate(output);
             }
-            cache.tasks[name] = fingerprint;
+            cache.tasks[name] = { fingerprint, outputFingerprint: outputs.length ? await hash.outputs(outputs) : '' };
             completedTasks.add(name);
             return elapsed;
           }
@@ -868,18 +947,79 @@ export default class ProjectBuilder {
             resources: { pool: 'compile', cpu: 1, memoryMiB: target.compileMemoryMiB ?? (kind === 'cxx' ? 768 : kind === 'asm' ? 64 : 256) },
             estimateMs: estimate(id, kind === 'cxx' ? 2000 : 500),
             run: async () => {
-              if (!options.rebuild && previous && await validFile(unit.object)) {
+              const outputs = tc.family === 'gnu' ? [unit.object, unit.depfile] : [unit.object];
+              let reason = options.rebuild ? 'forced rebuild' : interrupted ? 'previous build was interrupted' : 'no previous successful compilation';
+              if (!options.rebuild && previous) {
                 try {
-                  const fingerprint = await hash.group(previous.dependencies, [tc.identity, ...profileKey, ...unit.args]);
-                  if (fingerprint === previous.fingerprint) { reused++; return; }
-                } catch { /* Missing dependencies invalidate the object. */ }
+                  const fingerprint = await hash.group(previous.dependencies, [toolKey, ...profileKey, ...unit.args]);
+                  const searchFingerprint = await includeState.fingerprint(previous.searchPaths);
+                  if (fingerprint !== previous.fingerprint) {
+                    const changed = previous.dependencies.find(path => hash.changedFiles.has(path));
+                    reason = changed ? `input content changed: ${relative(this.root, changed)}` : 'compiler, flags, or environment changed';
+                  }
+                  else if (searchFingerprint !== previous.searchFingerprint) reason = 'include search tree changed';
+                  else if (await hash.outputs(outputs) !== previous.outputFingerprint) reason = 'compiled output was modified';
+                  else { reused++; return; }
+                } catch { reason = 'dependency or output missing/unreadable'; }
               }
+              explain(relative(this.root, unit.source), reason);
               if (options.dryRun) { console.log(`  [dry-run] ${displayCommand(unit.args)}`); compiled++; return; }
               await beforeMutation();
               delete cache.units[unit.object]; dirty = true;
               await mkdir(dirname(unit.object), { recursive: true });
               if (verbose) console.log(displayCommand(unit.args));
+              let temporary: string | undefined;
               try {
+                let artifactKey: string | undefined;
+                let preprocessedDependencies: string[] | undefined;
+                const searchPaths = [...unit.includes, dirname(unit.source)];
+                // Cache only ordinary GNU C/C++ actions. Instrumentation, modules and
+                // flags producing undeclared side files must run the real compiler.
+                const sideOutputs = /^(-g(?:split-dwarf)|-save-temps|--coverage|-f(?:profile|test-coverage|coverage|modules|plugin|pch|dump|stack-usage|callgraph-info|diagnostics-file|optimization-record|save-optimization-record)|-ftime-trace|-MJ|-serialize-diagnostics|-emit-pch|-include-pch|-include-pth)/;
+                if (artifacts && kind !== 'asm' && !unit.args.some(arg => sideOutputs.test(arg))) {
+                  temporary = await mkdtemp(join(dir, '.preprocess-'));
+                  const preprocessed = join(temporary, 'source.i');
+                  const depfile = join(temporary, 'source.d');
+                  const args: string[] = [];
+                  for (let i = 0; i < unit.args.length; i++) {
+                    if (['-o', '-MF', '-MT'].includes(unit.args[i])) { i++; continue; }
+                    if (unit.args[i] !== '-c') args.push(unit.args[i]);
+                  }
+                  args.push('-E', '-v', '-Werror=date-time', '-o', preprocessed, '-MF', depfile, '-MT', unit.object);
+                  let preprocessedResult;
+                  try { preprocessedResult = await runProcess(args, { cwd: this.root, env: tc.env }); }
+                  catch (error) {
+                    // A second preprocessing pass can expand clock macros differently.
+                    // Such sources always use the real compiler when rebuilding.
+                    if (!(error instanceof CommandError) || !/-Wdate-time/.test(error.stderr)) throw error;
+                    searchPaths.push(...parseIncludeSearch(error.stderr));
+                    explain(relative(this.root, unit.source), 'clock macros require native compilation');
+                  }
+                  if (preprocessedResult) {
+                    searchPaths.push(...parseIncludeSearch(preprocessedResult.stderr));
+                    const preprocessedHash = await new ContentFingerprints().file(preprocessed);
+                    preprocessedDependencies = [...new Set([unit.source, ...parseDepfile(await readFile(depfile, 'utf8'), this.root)])];
+                    // Raw dependencies preserve debug checksums and macro information
+                    // even when a header edit leaves preprocessed C/C++ unchanged.
+                    artifactKey = await hash.group(preprocessedDependencies, ['object-v2', toolKey, ...unit.args, preprocessedHash]);
+                  }
+                  const restored = artifactKey && !options.rebuild && !interrupted ? await artifacts.restore(artifactKey, outputs) : undefined;
+                  if (restored) {
+                    const dependencies = [...new Set([unit.source, ...parseDepfile(await readFile(unit.depfile, 'utf8'), this.root)])];
+                    await hash.assertUnchanged([...preprocessedDependencies!, ...toolFiles]);
+                    hash.invalidate(unit.object); hash.invalidate(unit.depfile);
+                    cache.units[unit.object] = {
+                      fingerprint: await hash.group(dependencies, [toolKey, ...profileKey, ...unit.args]), dependencies,
+                      outputFingerprint: await hash.outputs(outputs), searchPaths,
+                      searchFingerprint: await includeState.fingerprint(searchPaths),
+                    };
+                    if (restored.stdout.trim()) process.stdout.write(restored.stdout);
+                    if (restored.stderr.trim()) process.stderr.write(restored.stderr);
+                    restoredObjects++; reused++;
+                    explain(relative(this.root, unit.source), 'restored from Clank artifact cache');
+                    return;
+                  }
+                }
                 const started = performance.now();
                 const result = await runProcess(unit.args, { cwd: this.root, env: tc.env });
                 const elapsed = performance.now() - started;
@@ -899,16 +1039,25 @@ export default class ProjectBuilder {
                 }
                 if (!(await validFile(unit.object))) throw new Error(`Compiler did not create ${unit.object}`);
                 dependencies = [...new Set([...dependencies, unit.source])];
-                const fingerprint = await hash.group(dependencies, [tc.identity, ...profileKey, ...unit.args]);
+                if (preprocessedDependencies) {
+                  await hash.assertUnchanged([...preprocessedDependencies, ...toolFiles]);
+                  if (JSON.stringify([...preprocessedDependencies].sort()) !== JSON.stringify([...dependencies].sort())) {
+                    throw new Error(`Dependencies changed during compilation; retry: ${unit.source}`);
+                  }
+                }
+                const fingerprint = await hash.group(dependencies, [toolKey, ...profileKey, ...unit.args]);
                 hash.invalidate(unit.object); hash.invalidate(unit.depfile);
-                cache.units[unit.object] = { fingerprint, dependencies };
+                if (!artifactKey) searchPaths.push(...dependencies.map(path => dirname(path)));
+                cache.units[unit.object] = { fingerprint, dependencies, outputFingerprint: await hash.outputs(outputs),
+                  searchPaths, searchFingerprint: await includeState.fingerprint(searchPaths) };
+                if (artifactKey) await artifacts!.store(artifactKey, outputs, result.stdout, result.stderr);
                 compiled++;
                 if (!verbose) console.log(`  [C/C++] ${relative(this.root, unit.source)}`);
                 return elapsed;
               } catch (error) {
                 await Promise.all([rm(unit.object, { force: true }), rm(unit.depfile, { force: true })]);
                 throw error;
-              }
+              } finally { if (temporary) await rm(temporary, { recursive: true, force: true }); }
             },
           });
         }
@@ -931,17 +1080,37 @@ export default class ProjectBuilder {
             memoryMiB: target.linkMemoryMiB ?? (archive ? 128 : lto ? 2048 : 1024) },
           estimateMs: estimate(id, archive ? 200 : lto ? 5000 : 1000),
           run: async () => {
-            const linkFingerprint = options.dryRun ? '' : await hash.group(inputs, [tc.identity, ...profileKey, ...command]);
-            const missingImportLibrary = importLibrary !== undefined && !(await validFile(importLibrary));
-            if (!options.rebuild && !options.dryRun && !missingImportLibrary && await validFile(output) && cache.links[output] === linkFingerprint) {
-              if (verbose) console.log(`  [cached] ${relative(this.root, output)}`);
-              return;
+            const outputs = importLibrary ? [output, importLibrary] : [output];
+            const linkFingerprint = options.dryRun ? '' : await hash.group(inputs, [toolKey, ...profileKey, ...command]);
+            let reason = options.rebuild ? 'forced rebuild' : 'inputs, command, toolchain, or output changed';
+            if (!options.rebuild && !options.dryRun && cache.links[output]?.fingerprint === linkFingerprint) {
+              try {
+                if (await hash.outputs(outputs) === cache.links[output].outputFingerprint) {
+                  if (verbose) console.log(`  [cached] ${relative(this.root, output)}`);
+                  return;
+                }
+                reason = 'linked output was modified';
+              } catch { reason = 'linked output missing/unreadable'; }
             }
+            explain(target.name, reason);
             if (options.dryRun) { console.log(`[dry-run] ${displayCommand(command)}`); return; }
             await beforeMutation();
             delete cache.links[output]; dirty = true;
             await mkdir(dirname(output), { recursive: true });
             if (importLibrary) await mkdir(dirname(importLibrary), { recursive: true });
+            const artifactKey = stableHash(`archive-v1:${linkFingerprint}`);
+            if (archive && artifacts && !options.rebuild && !interrupted) {
+              const restored = await artifacts.restore(artifactKey, outputs);
+              if (restored) {
+                hash.invalidate(output);
+                cache.links[output] = { fingerprint: linkFingerprint, outputFingerprint: await hash.outputs(outputs) };
+                if (restored.stdout.trim()) process.stdout.write(restored.stdout);
+                if (restored.stderr.trim()) process.stderr.write(restored.stderr);
+                restoredLinks++;
+                explain(target.name, 'restored from Clank artifact cache');
+                return;
+              }
+            }
             if (archive) await rm(output, { force: true });
             if (verbose) console.log(displayCommand(command));
             const actualCommand = await this.responseCommand(command, dir, target, tc);
@@ -955,7 +1124,8 @@ export default class ProjectBuilder {
               if (importLibrary && !(await validFile(importLibrary))) throw new Error(`Linker did not produce Windows import library: ${importLibrary}`);
               hash.invalidate(output);
               if (importLibrary) hash.invalidate(importLibrary);
-              cache.links[output] = linkFingerprint;
+              cache.links[output] = { fingerprint: linkFingerprint, outputFingerprint: await hash.outputs(outputs) };
+              if (archive && artifacts) await artifacts.store(artifactKey, outputs, result.stdout, result.stderr);
               linked++;
               console.log(`  [${target.kind}] ${relative(this.root, output)}`);
               return elapsed;
@@ -977,7 +1147,7 @@ export default class ProjectBuilder {
       }
       console.log(`[scheduler] ${plan.nodes.size} actions, ${jobs} CPU slots, ${Math.floor(policy.memoryMiB)} MiB budget (${server.mode})`);
       report = mergeReports(report, await schedule(plan, policy, server, hooks));
-      if (!options.dryRun) await writeAtomic(join(dir, 'compile_commands.json'), JSON.stringify(compilationCommands, null, 2) + '\n');
+      if (!options.dryRun) await writeIfChanged(join(dir, 'compile_commands.json'), JSON.stringify(compilationCommands, null, 2) + '\n');
     } finally {
       try {
         await flush();
@@ -987,7 +1157,9 @@ export default class ProjectBuilder {
     if (verbose) console.log(`[scheduler] Peak: ${report.peakActive} active actions, ${report.peakCpu} CPU slots, ${report.peakReservedMiB} MiB reserved`);
     const durationMs = performance.now() - started;
     console.log(`Build ${options.dryRun ? 'plan' : 'complete'}: ${compiled} compiled, ${reused} reused, ${linked} linked in ${(durationMs / 1000).toFixed(2)}s`);
-    return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])), compiled, reused, linked, durationMs, scheduler: report, toolchain: tc.name, arch: tc.hostArch, buildDir: dir, runtimeBinDir: tc.runtimeBinDir, targetTriple: tc.targetTriple, targetPlatform: tc.targetPlatform };
+    const incremental = { ...hash.statistics, restoredObjects, restoredLinks };
+    if (verbose) console.log(`[cache] ${incremental.reusedHashes} file hashes reused, ${incremental.bytesRead} bytes hashed, ${restoredObjects} objects and ${restoredLinks} archives restored`);
+    return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])), compiled, reused, linked, durationMs, scheduler: report, incremental, toolchain: tc.name, arch: tc.hostArch, buildDir: dir, runtimeBinDir: tc.runtimeBinDir, targetTriple: tc.targetTriple, targetPlatform: tc.targetPlatform };
   }
 
   async compileProject(buildDir?: string, _llvmBinFolder?: string): Promise<BuildResult> {

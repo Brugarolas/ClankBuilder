@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, appendFile, stat, rename } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, appendFile, stat, rename, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ function available(name: ToolchainName): boolean {
 }
 
 async function fixture(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'clank pgo spaces '));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'clank pgo spaces ')));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'training', 'nested'), { recursive: true });
   await writeFile(join(root, 'training', 'first.data'), '1');

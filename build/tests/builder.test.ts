@@ -83,7 +83,7 @@ test('compile, link, incremental noop, header edit, source edit, flags and clean
 
   await writeFile(join(root, 'include/value.h'), '#pragma once\n#define MAGIC 11\nint answer(void);\nint extra(void);\n');
   const third = await builder.build();
-  assert.equal(third.compiled, 3, 'header content change invalidates dependent TUs');
+  assert.equal(third.compiled, 3, 'header changes invalidate code and debug metadata of dependent TUs');
   assert.equal(third.linked, 2);
   result = await runProcess([third.outputs.sample], { cwd: root });
   assert.equal(result.stdout.trim(), '12');
@@ -101,7 +101,8 @@ test('compile, link, incremental noop, header edit, source edit, flags and clean
   assert.equal(fifth.compiled, 3, 'changed macro invalidates compile commands');
   await flagged.clean();
   const rebuilt = await flagged.build();
-  assert.equal(rebuilt.compiled, 3, 'clean removes all caches/outputs');
+  assert.equal(rebuilt.compiled, 0, 'clean preserves the project artifact store');
+  assert.equal(rebuilt.incremental!.restoredObjects, 3);
 });
 
 test('compilation errors propagate without silently linking stale output', async t => {
@@ -234,10 +235,13 @@ test('Clang ThinLTO builds executable and archives correctly', async t => {
 // discovery logic and executable grouping, not Windows PE/COFF linking.
 import { chmod } from 'node:fs/promises';
 import { detectToolchain, toolchainDoctor } from '../src/toolchains.ts';
+import arch from '../arch.ts';
 
 async function fakeWindowsToolchain(
   root: string, prefix: string, tools: readonly string[], triple: string,
 ): Promise<string> {
+  const cpu = arch() === 'arm64' ? 'aarch64' : arch() === 'x86' ? 'i686' : 'x86_64';
+  triple = triple.replace(/^x86_64-/, `${cpu}-`);
   const bin = join(root, prefix, 'bin');
   await mkdir(bin, { recursive: true });
   for (const tool of tools) {
@@ -299,4 +303,23 @@ test('Windows CLI accepts --doctor and --toolchain-dir and validates toolchain n
   }
   assert.throws(() => parseCli(['--toolchain-dir']), /Missing value/);
   assert.throws(() => parseCli(['--compiler=']), /Empty value/);
+});
+
+test('GNU discovery rejects Clang aliases and pairs versioned GCC tools', async t => {
+  if (process.platform === 'win32') return;
+  const root = await mkdtemp(join(tmpdir(), 'clank-versioned-gcc-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [name, version] of [['gcc', 'Apple clang 17'], ['g++', 'Apple clang 17'],
+    ['gcc-99', 'gcc 99.0'], ['g++-99', 'gcc 99.0'], ['gcc-ar-99', 'GNU ar 99.0']]) {
+    const path = join(root, name);
+    await writeFile(path, `#!/bin/sh\nif [ "$1" = "-dumpmachine" ]; then echo x86_64-unknown-linux-gnu; else echo '${version}'; fi\n`);
+    await chmod(path, 0o755);
+  }
+  const options = { platform: 'linux' as const, toolchainDir: root, env: { PATH: '' } };
+  const compiler = detectToolchain('gcc', options);
+  assert.equal(compiler.cCompiler, join(root, 'gcc-99'));
+  assert.equal(compiler.cxxCompiler, join(root, 'g++-99'));
+  assert.equal(compiler.librarian, join(root, 'gcc-ar-99'));
+  await rm(join(root, 'g++-99'));
+  assert.throws(() => detectToolchain('gcc', options), /Cannot find a complete gcc/);
 });

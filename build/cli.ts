@@ -1,5 +1,5 @@
 import { delimiter } from 'node:path';
-import ProjectBuilder, { type BuildOverrides, type BuildResult, type LtoMode, type PgoMode, type Profile, type ToolchainName, type SchedulerOptions } from './main-builder.ts';
+import ProjectBuilder, { type BuildOverrides, type BuildResult, type LtoMode, type PgoMode, type Profile, type ToolchainName, type SchedulerOptions, type IncrementalCacheOptions } from './main-builder.ts';
 import { runProcess } from './src/process.ts';
 import { validatePgoValueCountersPerSite } from './src/pgo.ts';
 import { toolchainDoctor } from './src/toolchains.ts';
@@ -24,9 +24,13 @@ export function usage(): string {
   --max-load N             Optional system load threshold (POSIX)
   --no-adaptive            Disable live memory/load feedback
   --no-jobserver           Ignore the parent GNU make jobserver
+  --no-cache               Disable persistent hashes and artifact restoration
+  --cache-dir PATH         Clank artifact store (default: .clank-cache)
+  --hash-all               Rehash file contents instead of trusting file metadata
+  --explain                Explain rebuilds and artifact restorations
   --lto MODE               off | thin | full
   --pgo MODE               auto | off | generate | use (auto uses configured training)
-  --pgo-value-counters-per-site N  Clang PGO static reservation (default: 32; range: 1-256)
+  --pgo-value-counters-per-site N  Clang PGO static reservation (default: 256; range: 1-256)
   --pgo-dir PATH           Clang profile directory (default: <build dir>/pgo-data)
   --target NAME            Only build a selected target and its dependencies
   --rebuild                Recompile and relink everything
@@ -53,6 +57,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
     toolchain?: ToolchainName; toolchainDir?: string; profile?: Profile; lto?: LtoMode;
     pgo?: PgoMode; pgoDir?: string; pgoValueCountersPerSite?: number;
     jobs?: number; scheduler?: SchedulerOptions; rebuild?: boolean; dryRun?: boolean; verbose?: boolean;
+    cache?: false | IncrementalCacheOptions; explain?: boolean;
     only: string[]; clean: boolean; run: boolean; doctor: boolean; programArgs: string[];
   } = { only: [], clean: false, run: false, doctor: false, programArgs: [] };
   const requiredValue = (index: number, name: string): string => {
@@ -73,12 +78,15 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
     else if (key === '--rebuild') result.rebuild = true;
     else if (key === '--dry-run') result.dryRun = true;
     else if (key === '--verbose') result.verbose = true;
+    else if (key === '--explain') result.explain = true;
+    else if (key === '--no-cache') result.cache = false;
+    else if (key === '--hash-all') result.cache = { ...(result.cache || {}), trustFileMetadata: false };
     else if (key === '--clean') result.clean = true;
     else if (key === '--run') result.run = true;
     else if (key === '--doctor') result.doctor = true;
     else if (key === '--no-adaptive') result.scheduler = { ...result.scheduler, adaptive: false };
     else if (key === '--no-jobserver') result.scheduler = { ...result.scheduler, jobserver: false };
-    else if (['--compiler', '--toolchain-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--pgo-value-counters-per-site', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--memory-mib', '--max-load'].includes(key)) {
+    else if (['--compiler', '--toolchain-dir', '--cache-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--pgo-value-counters-per-site', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--memory-mib', '--max-load'].includes(key)) {
       const value = inline ?? requiredValue(i++, key);
       if (!value) throw new Error(`Empty value for ${key}`);
       if (key === '--compiler') {
@@ -87,6 +95,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
         }
         result.toolchain = value as ToolchainName;
       } else if (key === '--toolchain-dir') result.toolchainDir = value;
+      else if (key === '--cache-dir') result.cache = { ...(result.cache || {}), directory: value };
       else if (key === '--jobs') {
         const jobs = Number(value);
         if (!Number.isSafeInteger(jobs) || jobs < 1) throw new Error(`Invalid jobs: ${value}`);

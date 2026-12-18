@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { SourceInput } from './types.ts';
 
-const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache']);
+const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache', '.clank-cache']);
 const COMPILE_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm']);
 
 export function normalizePath(path: string): string { return path.split(sep).join('/'); }

@@ -84,13 +84,74 @@ build.addExecutable('app', {
 
 Tasks can depend on other tasks, cache their input hashes, and must produce declared outputs. An output-less task runs on every build. Each task may invoke a subprocess safely through `context.run(argv)`. Rebuild triggers source/header dependency invalidation automatically.
 
+### Clank's incremental cache
+
+Clank maintains its own project-local cache, without ccache or another compiler
+cache service. File hashes and include-directory listings persist between builds.
+Unchanged files reuse their SHA-256 digest when inode, size, mode and nanosecond
+mtime/ctime match. Hashing streams files with bounded I/O concurrency.
+
+Ordinary GCC/Clang/MinGW/Zig C/C++ compilations also use a content-addressed
+artifact store in `.clank-cache/`. After an in-place cache miss, Clank preprocesses
+the source with the selected compiler and hashes the result together with raw
+dependencies, the command, tool binaries and relevant environment. Raw input
+hashes preserve debug checksums and macro information. It can restore objects and
+depfiles from previous configurations, and restore static archives. Cached blobs
+are checked against their SHA-256 before copying; mutable build outputs never
+share hard links with the cache. Compiler diagnostics are replayed on restoration.
+
+`clean()` removes build outputs and preserves the artifact store. `--rebuild`
+forces native compilation and linking. The store is tied to the compilation paths
+and toolchain. This first version has no automatic eviction; delete `.clank-cache/`
+to discard stored variants. MSVC, PGO, assembly and recognized flags producing
+auxiliary outputs use in-place incremental checks without object restoration.
+Missing executables and shared libraries are linked again.
+Sources expanding clock macros such as `__TIME__` also bypass object restoration.
+
+```ts
+const build = new ProjectBuilder({
+  cache: {
+    directory: '.clank-cache',
+    trustFileMetadata: true,
+    envInputs: ['CUSTOM_COMPILER_MODE'],
+  },
+  explain: true,
+});
+```
+
+- `--explain` reports rebuild reasons and artifact restorations.
+- `--cache-dir PATH` selects the artifact store.
+- `--hash-all` rehashes file contents and refreshes directory listings each build.
+- `--no-cache` disables persisted hash reuse and artifact restoration; ordinary
+  in-place incremental checks still run.
+
+GCC/Clang depfiles include system headers. Include-tree changes detect newly
+added headers that shadow an older include or affect `__has_include`. Object,
+archive, linked and generated outputs are checked for content changes as well
+as existence. An unchanged build preserves `compile_commands.json`'s timestamp.
+
+Generator signatures include the callback text, explicit `version`, declared
+inputs/tools and environment. `BuildTask.tools` accepts tool/configuration file
+paths; `envInputs` declares environment variables the callback reads. Values
+captured by a closure must be represented by inputs or `version`.
+
+`BuildResult.incremental` reports files hashed, hashes reused, bytes read for
+incremental fingerprints, objects restored and archives restored (`restoredLinks`).
+`--verbose` also prints these counters. Cache metadata uses schema v3; older
+metadata causes a one-time rebuild. A lock beside the build directory protects
+builds and cleans from concurrent writers, and stale locks with dead local owners
+are recovered. `--dry-run` creates neither locks nor cache files.
+
+Run the incremental regressions with `node --test build/tests/incremental.test.ts`
+or `bun test build/tests/incremental.test.ts`.
+
 ## Features implemented
 
 - Configurable **multiple targets** (executables, static/shared libraries) and dependency graphs, with cycle detection.
 - Native C11 compilation, C++20, ASM files for GCC/Clang; toolchain-specific compiler and linker flags.
 - Automatic Windows MSYS2 CLANG64 / UCRT64 / MINGW64 discovery plus optional MSVC, clang-cl, Clang and GCC.
 - Parallel compile scheduling with bounded concurrency and failure propagation.
-- **Content-based incremental builds**: compile command, toolchain identity, C/C++ source and actual transitive compiler-reported headers are hashed. GCC/Clang use `-MMD` depfiles. MSVC uses `/showIncludes`; a conservative project-header scan is used if localized include output cannot be parsed.
+- **Content-based incremental builds**: compiler commands, tool binaries, relevant environment, C/C++ source and transitive headers are hashed, with persistent digest reuse and Clank's own object/archive cache. GCC/Clang use `-MD` depfiles. MSVC uses `/showIncludes`; a conservative project-header scan is used if localized include output cannot be parsed.
 - Link caching and static archive replacement (no stale archive members after removing sources).
 - Unique object paths based on source path digests; duplicate C filenames are safe.
 - Build profiles: debug, release, relwithdebinfo. Optional GCC/Clang LTO (thin/full for Clang), MSVC LTCG.
@@ -139,8 +200,8 @@ optimized executable after the pipeline succeeds.
 
 - Use `release` or `relwithdebinfo`. Native GCC/MinGW and Clang drivers are supported;
   MSVC, clang-cl, Zig and cross-target matrices are rejected.
-- Clang requires its `compiler-rt` profiling runtime and a matching `llvm-profdata`, discovered next to the compiler or
-  on PATH (override it with training option `profdata: '/path/to/llvm-profdata'`).
+- Clang requires its `compiler-rt` profiling runtime and a matching `llvm-profdata`, discovered next to the compiler,
+  through `xcrun` on macOS, or on PATH (override it with training option `profdata: '/path/to/llvm-profdata'`).
   Raw profiles are isolated per training session and merged into one
   `<build directory>/pgo-data/merged.profdata`. `pgoDir` / `--pgo-dir` can change
   the Clang profile directory.
@@ -197,6 +258,6 @@ relative to its own location, so it can also run from another working directory.
 
 - BOLT, signed Windows resource/icon compilation, precompiled headers, unity builds, and remote/distributed caches are **not implemented yet**. Because build settings accept arbitrary compiler and linker flags, you can implement these workflows in TypeScript build scripts, but they are not automatic CLI modes.
 - Incremental MSVC include discovery assumes English `/showIncludes` diagnostics (`VSLANG=1033`); when they are not available, all project headers under configured include roots are tracked conservatively, sacrificing some incremental granularity for correctness.
-- The v2 build engine is **tested with Linux Clang and GCC, and Windows with MinGW-w64**. It should work on any machine, but it's only tested on those.
+- The build engine has tests for Linux Clang/GCC and Windows MinGW-w64. Native macOS GCC/Clang builds, including PGO and LTO, are also exercised by the suite.
 - Projects with unusual source generation/configuration may need explicit tasks and feature defines matching their original build systems. The PocketPy example reproduces core upstream flags, but does not enable optional modules such as periphery.
 - Do not put a build directory outside the project or point it at the project root. `clean()` refuses unsafe output locations.

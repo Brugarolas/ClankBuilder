@@ -116,6 +116,9 @@ test('real Zig produces cross-platform static archives when installed', async t 
   const probe = spawnSync('zig', ['version'], { encoding: 'utf8', timeout: 5000 });
   if (probe.status !== 0) { t.skip('Zig is not installed on this test host'); return; }
   const root = mkdtempSync(join(tmpdir(), 'clank-zig-real-'));
+  const zigCache = mkdtempSync(join(tmpdir(), 'clank-zig-cache-'));
+  const previousCache = process.env.ZIG_GLOBAL_CACHE_DIR;
+  process.env.ZIG_GLOBAL_CACHE_DIR = zigCache;
   try {
     writeFileSync(join(root, 'answer.c'), 'int zstd_test_answer(void) { return 42; }\n');
     const builder = new ProjectBuilder({ rootDir: root, buildDir: 'out', toolchain: 'zig', profile: 'release' });
@@ -133,7 +136,12 @@ test('real Zig produces cross-platform static archives when installed', async t 
     const cached = await builder.build();
     assert.equal(cached.compiled, 0);
     assert.equal(cached.linked, 0);
-  } finally { rmSync(root, { force: true, recursive: true }); }
+  } finally {
+    if (previousCache === undefined) delete process.env.ZIG_GLOBAL_CACHE_DIR;
+    else process.env.ZIG_GLOBAL_CACHE_DIR = previousCache;
+    rmSync(root, { force: true, recursive: true });
+    rmSync(zigCache, { force: true, recursive: true });
+  }
 });
 
 
@@ -147,12 +155,11 @@ test('FireZstd project script selects modern modules and architecture-specific A
   const builderDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   try {
     mkdirSync(join(project, 'builder', 'src'), { recursive: true });
-    for (const file of ['arch.ts', 'extended.ts', 'main-builder.ts', 'cli.ts', 'firezstd.build.ts']) {
+    for (const file of ['arch.ts', 'extended.ts', 'main-builder.ts', 'cli.ts', 'index.ts']) {
       cpSync(join(builderDir, file), join(project, 'builder', file));
     }
-    for (const file of ['types.ts', 'toolchains.ts', 'sources.ts', 'process.ts', 'depfile.ts']) {
-      cpSync(join(builderDir, 'src', file), join(project, 'builder', 'src', file));
-    }
+    cpSync(join(builderDir, 'example_zstd.build.ts'), join(project, 'builder', 'firezstd.build.ts'));
+    cpSync(join(builderDir, 'src'), join(project, 'builder', 'src'), { recursive: true });
     for (const folder of ['common', 'compress', 'decompress', 'dictBuilder', 'deprecated', 'legacy']) {
       mkdirSync(join(project, 'lib', folder), { recursive: true });
       writeFileSync(join(project, 'lib', folder, `${folder}.c`), 'int dummy(void) { return 1; }\n');

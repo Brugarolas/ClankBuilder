@@ -70,7 +70,7 @@ for (const lto of [false, 'full', 'thin'] as const satisfies readonly LtoMode[])
       assert.equal((await collectFiles(join(root, 'build-ts'), '.profdata')).length, 0);
       const generated = await builder.build({ pgo: 'generate', lto });
       const commands = JSON.parse(await readFile(join(generated.buildDir, 'compile_commands.json'), 'utf8'));
-      assert.ok(commands[0].arguments.includes('-vp-counters-per-site=32'));
+      assert.ok(commands[0].arguments.includes('-vp-counters-per-site=256'));
       assert.equal(generated.compiled, 1); // The changed flag invalidates the old instrumented object.
       const result = await builder.build({ pgo: true, lto });
       assert.equal(await profileValues(join(result.buildDir, 'pgo-data', 'merged.profdata')), 3072);

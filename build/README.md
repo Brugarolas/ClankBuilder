@@ -33,6 +33,20 @@ its manifest, README and ISC license. See [publishing instructions](../README.md
 
 ## New in this version
 
+### Own incremental and artifact cache
+
+Clank persists file hashes and directory listings and maintains a content-addressed
+object/archive store in `.clank-cache/`. It validates include search changes,
+compiler/tool contents, selected environment variables and output integrity.
+Ordinary GNU C/C++ cache misses use the actual preprocessed source to identify
+reusable objects. `clean()` preserves this store; `--rebuild` forces native tools.
+
+Use `--explain`, `--cache-dir PATH`, `--hash-all` and `--no-cache` to inspect and
+control it. `BuildResult.incremental` contains reuse and hashing counters.
+Generators can declare `tools` and `envInputs`; their callback text and `version`
+also participate in invalidation. Concurrent builds/cleans of one output tree
+are rejected by a process lock. [Details and limits](../README.md#clanks-incremental-cache).
+
 ### Automatic platform macros
 
 Clank defines `CLANK_OPERATING_SYSTEM` (`"windows"`, `"linux"`, `"macos"`, or
@@ -131,6 +145,11 @@ linking the real Zstd static archive into the Fire native wrapper.
 is not needed when executing the same TypeScript project through Bun.
 
 ## Toolchain notes
+
+GCC discovery recognizes versioned pairs such as `gcc-16` / `g++-16` and rejects
+Clang aliases named `gcc`. On macOS, Apple static archives use `libtool` and
+`-filelist` for long input lists; `llvm-profdata` is also discovered through
+the selected Xcode/Command Line Tools installation with `xcrun`.
 
 The build is *native*, not cross-compilation. For a particular OS/CPU, run
 Clank with a compiler targeting that platform. An MSVC `.lib` linked into a

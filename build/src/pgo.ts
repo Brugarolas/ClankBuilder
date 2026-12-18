@@ -4,6 +4,7 @@ import { validFile } from './depfile.ts';
 import { isSubPath } from './sources.ts';
 import { runProcess } from './process.ts';
 import type { PgoTraining, ResolvedCompiler } from './types.ts';
+import { findAppleTool } from './toolchains.ts';
 
 export async function hasProfileData(path: string): Promise<boolean> {
   try { const info = await stat(path); return info.isFile() && info.size > 0; }
@@ -28,13 +29,14 @@ export async function collectFiles(directory: string, extension: string): Promis
   return files;
 }
 
-export async function trainingFiles(root: string, outputBase: string, training: PgoTraining): Promise<string[]> {
+export async function trainingFiles(root: string, outputBase: string, training: PgoTraining, excludedDirectories: readonly string[] = []): Promise<string[]> {
   if (!training.inputs.length) throw new Error('PGO training requires at least one file or directory.');
   const files = new Map<string, string>();
   const directories = new Set<string>();
   const extensions = training.extensions?.map(ext => ext.startsWith('.') ? ext : `.${ext}`);
   const visit = async (path: string): Promise<void> => {
-    if (path === outputBase || isSubPath(outputBase, path)) return;
+    if ([outputBase, join(root, '.clank-cache'), `${outputBase}.clank-lock`, ...excludedDirectories]
+      .some(excluded => path === excluded || isSubPath(excluded, path))) return;
     const info = await lstat(path);
     if (info.isSymbolicLink()) throw new Error(`PGO training does not follow symbolic links: ${path}`);
     const canonical = await realpath(path);
@@ -60,9 +62,12 @@ export async function findProfdata(tc: ResolvedCompiler, root: string, override?
   const version = basename(tc.cCompiler).match(/clang-(\d+)(?:\.exe)?$/)?.[1];
   const names = [...(version ? [`llvm-profdata-${version}${suffix}`] : []), `llvm-profdata${suffix}`];
   const path = Object.entries(tc.env).find(([key]) => key.toLowerCase() === 'path')?.[1] ?? '';
-  const candidates = override ? [resolve(root, override)] :
-    [dirname(tc.cCompiler), ...path.split(delimiter).filter(Boolean).map(p => p.replace(/^"(.*)"$/, '$1'))]
-      .flatMap(dir => names.map(name => join(dir, name)));
+  const apple = override ? undefined : findAppleTool('llvm-profdata', tc.env);
+  const candidates = override ? [resolve(root, override)] : [
+    ...names.map(name => join(dirname(tc.cCompiler), name)),
+    ...(apple ? [apple] : []),
+    ...path.split(delimiter).filter(Boolean).map(p => p.replace(/^"(.*)"$/, '$1')).flatMap(dir => names.map(name => join(dir, name))),
+  ];
   for (const candidate of candidates) {
     if (await validFile(candidate)) {
       await runProcess([candidate, '--version'], { cwd: root, env: tc.env });

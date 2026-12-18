@@ -88,6 +88,9 @@ export interface BuildTask {
   readonly inputs?: readonly string[];
   readonly outputs?: readonly string[];
   readonly version?: string;
+  /** Additional tool/configuration files and environment variables affecting this callback. */
+  readonly tools?: readonly string[];
+  readonly envInputs?: readonly string[];
   readonly memoryMiB?: number;
   readonly cpuWeight?: number;
   readonly action: (context: TaskContext) => void | Promise<void>;
@@ -107,6 +110,24 @@ export interface SchedulerOptions {
   readonly jobserver?: boolean;
 }
 
+export interface IncrementalCacheOptions {
+  /** Project-local artifact store, relative to rootDir (default: .clank-cache). */
+  readonly directory?: string;
+  /** Reuse digests when size, inode, nanosecond mtime/ctime and mode match (default: true). */
+  readonly trustFileMetadata?: boolean;
+  /** Extra environment variables understood by custom compiler wrappers. */
+  readonly envInputs?: readonly string[];
+}
+
+export interface IncrementalReport {
+  readonly hashedFiles: number;
+  readonly reusedHashes: number;
+  readonly bytesRead: number;
+  readonly restoredObjects: number;
+  /** Static archives restored instead of invoking the archiver. */
+  readonly restoredLinks: number;
+}
+
 export interface ProjectSettings {
   rootDir?: string;
   buildDir?: string;
@@ -116,11 +137,13 @@ export interface ProjectSettings {
   lto?: LtoMode;
   pgo?: PgoMode;
   pgoDir?: string;
-  /** Average static value-profile counters per site for Clang PGO generation (default: 32). */
+  /** Average static value-profile counters per site for Clang PGO generation (default: 256). */
   pgoValueCountersPerSite?: number;
   pgoTraining?: PgoTraining;
   jobs?: number;
   scheduler?: SchedulerOptions;
+  cache?: false | IncrementalCacheOptions;
+  explain?: boolean;
   defines?: Definitions;
   includeDirs?: readonly string[];
   commonFlags?: readonly string[];
@@ -146,6 +169,8 @@ export interface BuildOverrides {
   readonly pgoTraining?: PgoTraining;
   readonly jobs?: number;
   readonly scheduler?: SchedulerOptions;
+  readonly cache?: false | IncrementalCacheOptions;
+  readonly explain?: boolean;
   readonly rebuild?: boolean;
   readonly dryRun?: boolean;
   readonly verbose?: boolean;
@@ -174,6 +199,7 @@ export interface BuildResult {
   readonly buildDir: string;
   readonly runtimeBinDir?: string;
   readonly scheduler?: import('./scheduler/scheduler.ts').SchedulerReport;
+  readonly incremental?: IncrementalReport;
   readonly targetTriple?: string;
   readonly targetPlatform?: NodeJS.Platform;
   /** Present when this result represents multiple programmatically declared platforms. */
@@ -187,6 +213,7 @@ export interface ResolvedCompiler {
   readonly cCompilerArgs?: readonly string[];
   readonly cxxCompilerArgs?: readonly string[];
   readonly librarianArgs?: readonly string[];
+  readonly librarianStyle?: 'ar' | 'apple-libtool';
   readonly cxxCompiler: string;
   readonly linker: string;
   readonly librarian: string;
