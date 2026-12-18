@@ -20,7 +20,7 @@ export interface ToolchainSearchOptions {
 
 export function defaultJobs(): number {
   const n = typeof availableParallelism === 'function' ? availableParallelism() : cpus().length;
-  return Math.max(1, Math.min(n, 16));
+  return Math.max(1, n);
 }
 
 function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {

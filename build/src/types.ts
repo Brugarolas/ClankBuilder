@@ -18,6 +18,12 @@ export interface PgoTrainingOptions {
   readonly timeoutMs?: number;
   /** Override llvm-profdata discovery (Clang only). */
   readonly profdata?: string;
+  /** Override gcov-tool discovery (GCC only). Must match the compiler version. */
+  readonly gcovTool?: string;
+  /** Maximum concurrent training inputs (defaults to the global job limit). */
+  readonly jobs?: number;
+  /** Memory reservation per training process in MiB (default: 256). */
+  readonly memoryMiB?: number;
 }
 
 export interface PgoTraining extends PgoTrainingOptions {
@@ -100,7 +106,7 @@ export interface BuildTask {
 
 /** Global action scheduler settings. Memory estimates are soft reservations, not RSS limits. */
 export interface SchedulerOptions {
-  readonly pools?: Partial<Readonly<Record<'compile' | 'archive' | 'link' | 'task', number>>>;
+  readonly pools?: Partial<Readonly<Record<'compile' | 'archive' | 'link' | 'task' | 'profile', number>>>;
   readonly memoryMiB?: number;
   readonly reserveMiB?: number;
   readonly adaptive?: boolean;
@@ -200,6 +206,12 @@ export interface BuildResult {
   readonly runtimeBinDir?: string;
   readonly scheduler?: import('./scheduler/scheduler.ts').SchedulerReport;
   readonly incremental?: IncrementalReport;
+  readonly workers?: import('./scheduler/worker-pool.ts').WorkerPoolReport;
+  readonly pgo?: {
+    readonly inputs: number;
+    readonly training: import('./scheduler/scheduler.ts').SchedulerReport;
+    readonly merging?: import('./scheduler/scheduler.ts').SchedulerReport;
+  };
   readonly targetTriple?: string;
   readonly targetPlatform?: NodeJS.Platform;
   /** Present when this result represents multiple programmatically declared platforms. */

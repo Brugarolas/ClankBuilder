@@ -67,6 +67,16 @@ assert.equal(new library.ProjectBuilder().projectRoot(), process.cwd());
 assert.deepEqual(library.parseCli(['--release']), source.parseCli(['--release']));
 assert.deepEqual(library.sourceTree('src'), source.sourceTree('src'));
 assert.equal(library.stableHash('test'), source.stableHash('test'));
+const pool = new library.WorkerPool(2);
+try {
+  const commands = await Promise.all([1, 2, 3].map(value => pool.run({
+    argv: [process.execPath, '-e', 'console.log(' + value + ')'], cwd: process.cwd()
+  })));
+  assert.deepEqual(commands.map(result => result.stdout.trim()), ['1', '2', '3']);
+  assert.equal(pool.report.workersCreated, 2);
+  assert.equal(pool.report.peakActive, 2);
+  assert.equal(new Set(commands.map(result => result.workerId)).size, 2);
+} finally { await pool.close(); }
 console.log('packed library OK');
 `);
     for (const runtime of ['node', process.execPath]) {

@@ -84,6 +84,34 @@ build.addExecutable('app', {
 
 Tasks can depend on other tasks, cache their input hashes, and must produce declared outputs. An output-less task runs on every build. Each task may invoke a subprocess safely through `context.run(argv)`. Rebuild triggers source/header dependency invalidation automatically.
 
+### Parallel workers
+
+Clank uses a lazy, reusable `node:worker_threads` pool with one Worker per active
+source file. An up-to-date source, its dependencies, flags and output hashes are
+checked before a Worker is requested; a fully cached build starts no Workers.
+Each worker runs preprocessing and compilation for its assigned source, then
+accepts another file. Independent archives, links and `context.run()` commands
+also use the shared pool. JavaScript task callbacks keep their project closures.
+
+The default job count uses all CPUs available to the process, without a 16-job
+cap. The action graph preserves dependencies and shares CPU slots, memory
+reservations and any parent GNU make jobserver across active work. Parallelism is
+bounded by the ready actions and those limits. Override it with `jobs` / `--jobs`,
+`scheduler.pools` or `--compile-jobs`, `--archive-jobs`, `--link-jobs`,
+`--task-jobs` and `--pgo-jobs`. Every pool defaults to the global job count.
+
+PGO runs independent training inputs on separate Workers concurrently. Clang
+uses a unique raw profile name for each input/process; GCC uses an isolated
+counter directory per Worker, then merges those trees in a parallel balanced
+graph using a matching `gcov-tool`. Both compilation phases, training and profile
+merges share the same pool. The phases run in dependency order.
+
+`BuildResult.workers` reports thread IDs, worker count and peak concurrency;
+`BuildResult.pgo` includes training/merge scheduler reports. The exported
+`WorkerPool` API also supports leases, cancellation, per-command timeouts and
+shutdown that drains accepted work. The embedded worker runtime works in the
+single-file NPM bundle under Bun and Node.
+
 ### Clank's incremental cache
 
 Clank maintains its own project-local cache, without ccache or another compiler
@@ -189,11 +217,13 @@ build.setPGOTraining(['benchmarks/', 'examples/demo.py'], {
   // Or: args: file => ['--input', file, '--quiet'],
   cwd: '.',         // relative to the project root
   timeoutMs: 60_000, // optional, per input
+  // jobs: 4,        // optional training concurrency cap
+  // memoryMiB: 512, // estimated memory per training process
 });
 ```
 
 The constructor and `build()` also accept `pgo: true` and
-`pgoTraining: { inputs: [...], target, args, extensions, cwd, timeoutMs, profdata }`.
+`pgoTraining: { inputs: [...], target, args, extensions, cwd, timeoutMs, profdata, gcovTool, jobs, memoryMiB }`.
 Use `setPGO(false)` or `--pgo off` to disable it; `--pgo auto` enables the full
 pipeline using the training configuration from TypeScript. `--run` runs the final
 optimized executable after the pipeline succeeds.
@@ -205,9 +235,15 @@ optimized executable after the pipeline succeeds.
   Raw profiles are isolated per training session and merged into one
   `<build directory>/pgo-data/merged.profdata`. `pgoDir` / `--pgo-dir` can change
   the Clang profile directory.
-- GCC/MinGW automatically accumulates each run into a single **profile set** of
-  `.gcda` files beside the object files; GCC does not consume an LLVM-style single
-  profile file. Old counters are removed before automatic training.
+- GCC/MinGW accumulates counters separately for each active Worker, merges them
+  with `gcov-tool` matching the compiler version, then copies the resulting `.gcda`
+  **profile set** beside the object files. Override discovery with
+  `gcovTool: '/path/to/gcov-tool'`. A serial training workload needs no merge tool.
+  Old counters are removed before automatic training.
+- Training inputs run concurrently and their completion order is unspecified.
+  If the executable writes shared output files, use `jobs: 1` in its training
+  options (or `--pgo-jobs 1`). A failed or timed-out input stops queued work and
+  cancels other active training processes before the build lock is released.
 - Every automatic PGO build retrains and recompiles both phases. Code-generation
   tasks run once for the pipeline. Manual `--pgo generate` and `--pgo use` remain
   available; `use` requires existing training profiles and its cache tracks their

@@ -77,6 +77,28 @@ export async function findProfdata(tc: ResolvedCompiler, root: string, override?
   throw new Error('PGO with Clang requires llvm-profdata from the matching LLVM installation; set PGO training profdata to its path.');
 }
 
+/** Find the gcov-tool paired with GCC; unversioned tools may use incompatible counters. */
+export async function findGcovTool(tc: ResolvedCompiler, root: string, override?: string): Promise<string> {
+  const compiler = basename(tc.cCompiler);
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const paired = compiler.replace(/gcc(?=(-\d+)?(?:\.exe)?$)/, 'gcov-tool');
+  const names = [...new Set([paired, `gcov-tool${suffix}`])];
+  const path = Object.entries(tc.env).find(([key]) => key.toLowerCase() === 'path')?.[1] ?? '';
+  const candidates = override ? [resolve(root, override)] : [
+    ...names.map(name => join(dirname(tc.cCompiler), name)),
+    ...path.split(delimiter).filter(Boolean).map(p => p.replace(/^"(.*)"$/, '$1')).flatMap(dir => names.map(name => join(dir, name))),
+  ];
+  const version = (await runProcess([tc.cCompiler, '-dumpversion'], { cwd: root, env: tc.env })).stdout.trim().split('.')[0];
+  for (const candidate of candidates) if (await validFile(candidate)) {
+    try {
+      const output = await runProcess([candidate, '--version'], { cwd: root, env: tc.env });
+      const major = output.stdout.match(/\b(\d+)\.\d+(?:\.\d+)?\b/)?.[1];
+      if (major === version) return candidate;
+    } catch { /* Continue looking for the matching tool. */ }
+  }
+  throw new Error('Parallel GCC PGO requires gcov-tool matching the compiler version; set pgoTraining.gcovTool to its path.');
+}
+
 /** LLVM reserves a shared pool of value-profile nodes, sized by the average per site. */
 export const DEFAULT_PGO_VALUE_COUNTERS_PER_SITE = 256;
 

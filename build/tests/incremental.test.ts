@@ -12,21 +12,8 @@ import { stableHash } from '../extended.ts';
 import { parseCli } from '../cli.ts';
 import { detectToolchain } from '../src/toolchains.ts';
 
-// Bun 1.2 has no node:test implementation. Keep the cache regressions runnable
-// with either runner while sharing the same assertions and per-test cleanup.
-const testModule: string = process.versions.bun ? 'bun:test' : 'node:test';
-const runner: Pick<typeof import('node:test'), 'it'> = await import(testModule);
-type Context = { after(action: () => Promise<void>): void };
-type Action = (context: Context) => void | Promise<void>;
-function test(name: string, optionsOrAction: { skip?: boolean } | Action, action?: Action): void {
-  const callback = typeof optionsOrAction === 'function' ? optionsOrAction : action!;
-  if (typeof optionsOrAction !== 'function' && optionsOrAction.skip) { runner.it.skip(name, () => {}); return; }
-  runner.it(name, async () => {
-    const cleanup: (() => Promise<void>)[] = [];
-    try { await callback({ after: action => { cleanup.push(action); } }); }
-    finally { for (const action of cleanup.reverse()) await action(); }
-  });
-}
+import { createTest } from './test-runner.ts';
+const test = createTest(process.versions.bun ? require('bun:test') : await import('node:test'));
 
 async function fixture(t: { after(fn: () => Promise<void>): void }): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'clank incremental spaces '));
@@ -108,10 +95,14 @@ test('warm builds reuse hashes; flag variants, missing outputs and clean restore
   const root = await fixture(t); await sources(root);
   const first = await project(root).build();
   assert.equal(first.compiled, 2);
+  assert.ok(first.workers!.peakActive >= 1 && first.workers!.peakActive <= 2);
+  assert.ok(first.workers!.workersCreated >= 1 && first.workers!.workersCreated <= 2);
   const db = join(first.buildDir, 'compile_commands.json');
   const before = (await stat(db)).mtimeMs;
   const warm = await project(root).build();
   assert.equal(warm.compiled, 0); assert.equal(warm.linked, 0);
+  assert.equal(warm.workers!.workersCreated, 0);
+  assert.equal(warm.workers!.completedCommands, 0);
   assert.equal(warm.incremental!.bytesRead, 0);
   assert.equal(warm.incremental!.hashedFiles, 0);
   assert.ok(warm.incremental!.reusedHashes > 0);
@@ -146,6 +137,11 @@ test('warm builds reuse hashes; flag variants, missing outputs and clean restore
   assert.equal(forced.compiled, 2); assert.equal(forced.incremental!.restoredObjects, 0);
   const strict = await project(root).build({ cache: { trustFileMetadata: false } });
   assert.equal(strict.compiled, 0); assert.ok(strict.incremental!.bytesRead > 0);
+  await writeFile(join(root, 'main.c'), 'int answer(void); int main(void) { return answer() + 1; }\n');
+  const edited = await project(root).build();
+  assert.equal(edited.compiled, 1); assert.equal(edited.reused, 1);
+  assert.equal(edited.workers!.workersCreated, 1);
+  assert.equal(spawnSync(edited.outputs.app).status, 6);
 });
 
 test('new earlier headers and optional includes invalidate an otherwise unchanged source', { skip: !available }, async t => {

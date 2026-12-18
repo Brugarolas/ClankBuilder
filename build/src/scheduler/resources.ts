@@ -29,7 +29,7 @@ export interface ResourcePolicy {
   readonly jobserver: boolean;
 }
 export function resourcePolicy(jobs: number, options: SchedulerOptions = {}, snapshot = resourceSnapshot()): ResourcePolicy {
-  const pools = { compile: jobs, archive: Math.min(2, jobs), link: 1, task: 1, ...options.pools };
+  const pools = { compile: jobs, archive: jobs, link: jobs, task: jobs, profile: jobs, ...options.pools };
   for (const [name, value] of Object.entries({ jobs, ...pools })) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Invalid scheduler limit ${name}: ${value}`);
   }

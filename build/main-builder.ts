@@ -16,8 +16,10 @@ import { normalizeArchitecture } from './arch.ts';
 import { BuildGraph, artifactKey } from './src/graph/build-graph.ts';
 import { schedule, type SchedulerReport } from './src/scheduler/scheduler.ts';
 import { resourcePolicy } from './src/scheduler/resources.ts';
+import { WorkerPool, type WorkerLease } from './src/scheduler/worker-pool.ts';
 import { openJobserver } from './src/scheduler/jobserver.ts';
-import { collectFiles, findProfdata, hasProfileData, trainingFiles, DEFAULT_PGO_VALUE_COUNTERS_PER_SITE, validatePgoValueCountersPerSite, clangValueProfileFlags, hasValueProfileCounterExhaustion } from './src/pgo.ts';
+import { mergeGccProfiles } from './src/pgo-workers.ts';
+import { collectFiles, findGcovTool, findProfdata, hasProfileData, trainingFiles, DEFAULT_PGO_VALUE_COUNTERS_PER_SITE, validatePgoValueCountersPerSite, clangValueProfileFlags, hasValueProfileCounterExhaustion } from './src/pgo.ts';
 import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalReport } from './src/types.ts';
 
 export { sourceTree } from './src/types.ts';
@@ -25,6 +27,12 @@ export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, Buil
 
 /** Name of the merged Clang profile expected in the PGO data directory. */
 export const CLANG_MERGED_PROFILE = 'merged.profdata';
+
+function runCommand(executor: WorkerPool | WorkerLease | undefined, argv: readonly string[],
+  options: Parameters<typeof runProcess>[1]) {
+  return executor ? executor.run({ argv, cwd: options.cwd, env: options.env },
+    { signal: options.signal, printOutput: options.printOutput }) : runProcess(argv, options);
+}
 
 export function isClangDriver(tc: { name: string }): boolean {
   return tc.name === 'clang' || tc.name === 'clang-mingw';
@@ -560,11 +568,16 @@ export default class ProjectBuilder {
   async build(options: BuildOverrides = {}): Promise<BuildResult> {
     if (options.dryRun) return await this.buildUnlocked(options);
     const release = await acquireBuildLock(this.outputBase);
-    try { return await this.buildUnlocked(options); } finally { await release(); }
+    let workers: WorkerPool | undefined;
+    try {
+      workers = new WorkerPool(options.jobs ?? this.settings.jobs ?? defaultJobs());
+      const result = await this.buildUnlocked(options, workers);
+      return { ...result, workers: workers.report };
+    } finally { try { await workers?.close(); } finally { await release(); } }
   }
 
-  private async buildUnlocked(options: BuildOverrides): Promise<BuildResult> {
-    if (!this.crossTargets.size) return await this.buildOne(options);
+  private async buildUnlocked(options: BuildOverrides, workers?: WorkerPool): Promise<BuildResult> {
+    if (!this.crossTargets.size) return await this.buildOne(options, undefined, undefined, undefined, workers);
     if (options.pgo ?? this.settings.pgo) throw new Error('PGO is not supported for cross-target matrices; use a native GCC or Clang build.');
     if (options.toolchain && options.toolchain !== 'zig' && options.toolchain !== 'auto') {
       throw new Error('Registered cross targets require Zig; remove --compiler or choose zig.');
@@ -576,7 +589,7 @@ export default class ProjectBuilder {
     let scheduler = mergeReports();
     for (const [triple, configuration] of this.crossTargets) {
       console.log(`[cross] ${triple}`);
-      const result = await this.buildOne({ ...options, toolchain: 'zig' }, triple, configuration);
+      const result = await this.buildOne({ ...options, toolchain: 'zig' }, triple, configuration, undefined, workers);
       results[triple] = result;
       scheduler = mergeReports(scheduler, result.scheduler);
       compiled += result.compiled;
@@ -592,7 +605,7 @@ export default class ProjectBuilder {
   }
 
   private async buildWithPgo(
-    options: BuildOverrides, tc: ResolvedCompiler, targets: readonly Target[], dir: string, pgoDir: string,
+    options: BuildOverrides, tc: ResolvedCompiler, targets: readonly Target[], dir: string, pgoDir: string, workers?: WorkerPool,
   ): Promise<BuildResult> {
     const started = performance.now();
     // Validate the compiler before compiling anything or executing training inputs.
@@ -609,6 +622,20 @@ export default class ProjectBuilder {
     if (training.timeoutMs !== undefined && (!Number.isSafeInteger(training.timeoutMs) || training.timeoutMs < 1)) {
       throw new Error('PGO training timeoutMs must be a positive integer.');
     }
+    if (training.jobs !== undefined && (!Number.isSafeInteger(training.jobs) || training.jobs < 1)) {
+      throw new Error('PGO training jobs must be a positive integer.');
+    }
+    if (training.memoryMiB !== undefined && (!Number.isFinite(training.memoryMiB) || training.memoryMiB <= 0)) {
+      throw new Error('PGO training memoryMiB must be positive.');
+    }
+    const jobs = options.jobs ?? this.settings.jobs ?? defaultJobs();
+    const schedulerSettings: SchedulerOptions = {
+      ...this.settings.scheduler, ...options.scheduler,
+      pools: { ...this.settings.scheduler?.pools, ...options.scheduler?.pools },
+    };
+    const policy = resourcePolicy(jobs, schedulerSettings);
+    const trainingPolicy = { ...policy, pools: { ...policy.pools,
+      profile: Math.min(policy.pools.profile, training.jobs ?? jobs) } };
     const cwd = resolve(this.root, training.cwd ?? '.');
     if (!(await lstat(cwd)).isDirectory()) throw new Error(`PGO training cwd is not a directory: ${cwd}`);
     const cacheDirectory = resolve(this.root, (options.cache && options.cache.directory) ||
@@ -618,20 +645,19 @@ export default class ProjectBuilder {
     const clang = isClangDriver(tc);
     const valueCounters = validatePgoValueCountersPerSite(options.pgoValueCountersPerSite ?? this.settings.pgoValueCountersPerSite ?? DEFAULT_PGO_VALUE_COUNTERS_PER_SITE);
     const profdata = clang ? await findProfdata(tc, this.root, training.profdata) : undefined;
+    const gcovTool = !clang && runs.length > 1 && jobs > 1 && trainingPolicy.pools.profile > 1
+      ? await findGcovTool(tc, this.root, training.gcovTool) : undefined;
     // Keep compiler selection stable across both phases, even when configured as auto.
     const phaseOptions = { ...options, toolchain: tc.name, toolchainDir: dirname(tc.cCompiler), rebuild: true };
     const completedTasks = new Set<string>();
     console.log('[PGO 1/4] Building instrumented executable');
     if (clang) console.log(`[PGO] Clang static value-profile reservation: ${valueCounters} counters/site (average)`);
-    const generated = await this.buildOne({ ...phaseOptions, pgo: 'generate' }, undefined, undefined, completedTasks);
+    const generated = await this.buildOne({ ...phaseOptions, pgo: 'generate' }, undefined, undefined, completedTasks, workers);
     let rawDir = join(pgoDir, 'training-<run>');
     if (!options.dryRun) {
-      if (clang) rawDir = await mkdtemp(join(pgoDir, 'training-'));
-      else {
-        // GCC merges successive runs into the same per-object counters. Remove
-        // old counters from our owned output tree so retraining starts fresh.
-        for (const file of await collectFiles(join(dir, 'obj'), '.gcda')) await rm(file);
-      }
+      await mkdir(pgoDir, { recursive: true });
+      rawDir = await mkdtemp(join(pgoDir, 'training-'));
+      if (!clang) for (const file of await collectFiles(join(dir, 'obj'), '.gcda')) await rm(file);
     }
     const env = { ...tc.env };
     // Ambient profiling overrides must not redirect this build's training data.
@@ -640,48 +666,91 @@ export default class ProjectBuilder {
     }
     if (!clang) env.GCOV_EXIT_AT_ERROR = '1';
     console.log(`[PGO 2/4] Training with ${runs.length} files`);
+    const trainingGraph = new BuildGraph();
+    const abort = new AbortController();
+    const gccDirectories = new Set<string>();
+    // A serial GCC workload uses one shared prefix even if successive leases use
+    // different workers; parallel workloads must isolate each worker's counters.
+    const parallelGcc = jobs > 1 && trainingPolicy.pools.profile > 1;
     for (const [index, run] of runs.entries()) {
       const command = [generated.outputs[target.name], ...run.args];
       if (options.dryRun) { console.log(`[dry-run] ${displayCommand(command)}`); continue; }
-      if (clang) env.LLVM_PROFILE_FILE = join(rawDir, `${index}-%m-%p.profraw`);
-      console.log(`[PGO] ${index + 1}/${runs.length}: ${relative(this.root, run.file)}`);
-      let result;
-      try {
-        result = await runProcess(command, { cwd, env, printOutput: true,
-          signal: training.timeoutMs === undefined ? undefined : AbortSignal.timeout(training.timeoutMs) });
-      } catch (error) {
-        throw new Error(`PGO training failed for ${run.file}; optimized build was not started.`, { cause: error });
-      }
-      if (clang && hasValueProfileCounterExhaustion(result.stderr)) {
-        const advice = valueCounters < 256
-          ? `Retry with --pgo-value-counters-per-site ${Math.min(valueCounters * 2, 256)}.`
-          : 'The configured maximum is already in use; investigate the LLVM runtime and training environment.';
-        throw new Error(`Clang PGO value-profile counters exhausted while training ${run.file} (reservation: ${valueCounters}/site). ${advice} The incomplete profile was not merged; optimized build was not started.`);
-      }
+      trainingGraph.add({ id: `profile:${index}`, kind: 'profile', label: run.file,
+        inputs: [run.file, generated.outputs[target.name]], outputs: [], dependencies: [],
+        estimateMs: 1000, resources: { pool: 'profile', cpu: 1, memoryMiB: training.memoryMiB ?? 256 },
+        run: async () => {
+          const lease = await workers!.acquire(abort.signal);
+          try {
+            const runEnv = { ...env };
+            if (clang) runEnv.LLVM_PROFILE_FILE = join(rawDir, `${index}-%m-%p.profraw`);
+            else {
+              const prefix = join(rawDir, parallelGcc ? `worker-${lease.id}` : 'serial');
+              await mkdir(prefix, { recursive: true });
+              gccDirectories.add(prefix);
+              runEnv.GCOV_PREFIX = prefix;
+              runEnv.GCOV_PREFIX_STRIP = '0';
+            }
+            console.log(`[PGO] ${index + 1}/${runs.length}: ${relative(this.root, run.file)}`);
+            const result = await lease.run({ argv: command, cwd, env: runEnv, timeoutMs: training.timeoutMs },
+              { signal: abort.signal, printOutput: true });
+            if (clang && hasValueProfileCounterExhaustion(result.stderr)) {
+              const advice = valueCounters < 256
+                ? `Retry with --pgo-value-counters-per-site ${Math.min(valueCounters * 2, 256)}.`
+                : 'The configured maximum is already in use; investigate the LLVM runtime and training environment.';
+              throw new Error(`Clang PGO value-profile counters exhausted while training ${run.file} (reservation: ${valueCounters}/site). ${advice} The incomplete profile was not merged; optimized build was not started.`);
+            }
+            return result.durationMs;
+          } catch (error) {
+            abort.abort();
+            throw new Error(`PGO training failed for ${run.file}; optimized build was not started. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          } finally { lease.release(); }
+        } });
+    }
+    let trainingReport = mergeReports(), mergingReport = mergeReports();
+    if (!options.dryRun) {
+      const server = openJobserver(policy.jobserver, tc.env, message => console.warn(`[scheduler] ${message}`));
+      try { trainingReport = await schedule(trainingGraph.plan(), trainingPolicy, server); }
+      finally { server.close(); }
     }
     console.log('[PGO 3/4] Combining training profiles');
     if (options.dryRun) {
       console.log(clang ? `[dry-run] ${profdata} merge ${rawDir} -o ${join(pgoDir, CLANG_MERGED_PROFILE)}` :
-        '[dry-run] GCC accumulates training runs into the per-object .gcda profile set');
+        '[dry-run] Merge isolated GCC counters with gcov-tool');
     } else {
-      const profiles = await collectFiles(clang ? rawDir : join(dir, 'obj'), clang ? '.profraw' : '.gcda');
+      const profiles = await collectFiles(rawDir, clang ? '.profraw' : '.gcda');
       if (!profiles.length || !(await Promise.all(profiles.map(hasProfileData))).every(Boolean)) {
         throw new Error('PGO training produced no usable profiles; optimized build was not started.');
       }
       if (profdata) {
+        const completedInputs = new Set(profiles.map(file => Number(basename(file).split('-')[0])));
+        if (runs.some((_, index) => !completedInputs.has(index))) {
+          throw new Error('A PGO training input produced no usable profiles; optimized build was not started.');
+        }
         // A directory input avoids command-line length limits for large corpora.
         const merged = join(rawDir, CLANG_MERGED_PROFILE);
-        await runProcess([profdata, 'merge', rawDir, '-o', merged], { cwd: this.root, env: tc.env, printOutput: true });
+        const graph = new BuildGraph();
+        graph.add({ id: 'merge:llvm', kind: 'profile', label: 'Merge LLVM profiles',
+          inputs: profiles, outputs: [merged], dependencies: [], estimateMs: 200,
+          resources: { pool: 'profile', cpu: 1, memoryMiB: 512 },
+          run: async () => (await workers!.run({ argv: [profdata, 'merge', rawDir, '-o', merged],
+            cwd: this.root, env: tc.env }, { printOutput: true })).durationMs });
+        const server = openJobserver(policy.jobserver, tc.env, message => console.warn(`[scheduler] ${message}`));
+        try { mergingReport = await schedule(graph.plan(), policy, server); } finally { server.close(); }
         if (!(await hasProfileData(merged))) throw new Error('llvm-profdata did not produce a merged profile.');
         await rename(merged, join(pgoDir, CLANG_MERGED_PROFILE));
+      } else {
+        mergingReport = await mergeGccProfiles({ directories: [...gccDirectories], sessionDir: rawDir,
+          objectDir: join(dir, 'obj'), gcovTool, root: this.root, env: tc.env, workers: workers!, policy });
+        await rm(rawDir, { recursive: true, force: true });
       }
     }
     console.log('[PGO 4/4] Building optimized executable');
-    const optimized = await this.buildOne({ ...phaseOptions, pgo: 'use' }, undefined, undefined, completedTasks);
+    const optimized = await this.buildOne({ ...phaseOptions, pgo: 'use' }, undefined, undefined, completedTasks, workers);
     return { ...optimized, compiled: generated.compiled + optimized.compiled,
       reused: generated.reused + optimized.reused, linked: generated.linked + optimized.linked,
       durationMs: performance.now() - started,
-      scheduler: mergeReports(generated.scheduler, optimized.scheduler),
+      scheduler: mergeReports(generated.scheduler, trainingReport, mergingReport, optimized.scheduler),
+      pgo: { inputs: runs.length, training: trainingReport, merging: mergingReport },
       incremental: mergeIncremental(generated.incremental, optimized.incremental) };
   }
 
@@ -690,6 +759,7 @@ export default class ProjectBuilder {
     crossTarget?: string,
     crossOptions?: CrossTargetOptions,
     completedTasks = new Set<string>(),
+    workers?: WorkerPool,
   ): Promise<BuildResult> {
     const started = performance.now();
     const tc = detectToolchain(options.toolchain ?? this.settings.toolchain ?? 'auto', {
@@ -749,7 +819,7 @@ export default class ProjectBuilder {
     // Both PGO phases share one directory: GCC keys its profiles by object path.
     const dir = join(this.outputBase, `${profile}-${tc.name}-${targetLabel}${lto ? `-${lto}lto` : ''}${pgo ? '-pgo' : ''}`);
     const pgoDir = resolve(this.root, options.pgoDir ?? this.settings.pgoDir ?? join(dir, 'pgo-data'));
-    if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir);
+    if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir, workers);
     const pgoArgs = pgoFlags(pgo, tc, pgoDir);
     // Reserve more value-profile nodes only while compiling instrumented C/C++.
     // IR instrumentation is emitted by Clang before LTO linking, so the linker
@@ -878,7 +948,7 @@ export default class ProjectBuilder {
           const validOutputs = outputFingerprint !== '' && previousTask?.outputFingerprint === outputFingerprint;
           const context: TaskContext = {
             rootDir: this.root, buildDir: dir, env: tc.env,
-            run: async (argv, cwd) => { await runProcess(argv, { cwd: cwd ?? this.root, env: tc.env, printOutput: verbose }); },
+            run: async (argv, cwd) => { await runCommand(workers, argv, { cwd: cwd ?? this.root, env: tc.env, printOutput: verbose }); },
           };
           if (options.rebuild || !validOutputs || previousTask?.fingerprint !== fingerprint) {
             explain(`task ${name}`, options.rebuild ? 'forced rebuild' : !validOutputs ? 'output missing, modified, or not cached' : 'callback, inputs, tools, version, or environment changed');
@@ -969,6 +1039,7 @@ export default class ProjectBuilder {
               await mkdir(dirname(unit.object), { recursive: true });
               if (verbose) console.log(displayCommand(unit.args));
               let temporary: string | undefined;
+              const lease = await workers?.acquire();
               try {
                 let artifactKey: string | undefined;
                 let preprocessedDependencies: string[] | undefined;
@@ -987,7 +1058,7 @@ export default class ProjectBuilder {
                   }
                   args.push('-E', '-v', '-Werror=date-time', '-o', preprocessed, '-MF', depfile, '-MT', unit.object);
                   let preprocessedResult;
-                  try { preprocessedResult = await runProcess(args, { cwd: this.root, env: tc.env }); }
+                  try { preprocessedResult = await runCommand(lease, args, { cwd: this.root, env: tc.env }); }
                   catch (error) {
                     // A second preprocessing pass can expand clock macros differently.
                     // Such sources always use the real compiler when rebuilding.
@@ -1021,7 +1092,7 @@ export default class ProjectBuilder {
                   }
                 }
                 const started = performance.now();
-                const result = await runProcess(unit.args, { cwd: this.root, env: tc.env });
+                const result = await runCommand(lease, unit.args, { cwd: this.root, env: tc.env });
                 const elapsed = performance.now() - started;
                 let dependencies: string[];
                 if (tc.family === 'gnu') {
@@ -1057,7 +1128,10 @@ export default class ProjectBuilder {
               } catch (error) {
                 await Promise.all([rm(unit.object, { force: true }), rm(unit.depfile, { force: true })]);
                 throw error;
-              } finally { if (temporary) await rm(temporary, { recursive: true, force: true }); }
+              } finally {
+                lease?.release();
+                if (temporary) await rm(temporary, { recursive: true, force: true });
+              }
             },
           });
         }
@@ -1116,7 +1190,7 @@ export default class ProjectBuilder {
             const actualCommand = await this.responseCommand(command, dir, target, tc);
             try {
               const started = performance.now();
-              const result = await runProcess(actualCommand, { cwd: this.root, env: tc.env });
+              const result = await runCommand(workers, actualCommand, { cwd: this.root, env: tc.env });
               const elapsed = performance.now() - started;
               if (result.stdout.trim()) process.stdout.write(result.stdout);
               if (result.stderr.trim()) process.stderr.write(result.stderr);

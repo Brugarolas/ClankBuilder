@@ -20,6 +20,7 @@ export function usage(): string {
   --archive-jobs N         Maximum concurrent archive actions
   --link-jobs N            Maximum concurrent link actions
   --task-jobs N            Maximum concurrent preparation tasks
+  --pgo-jobs N             Maximum concurrent PGO training/merge actions
   --memory-mib N           Soft memory reservation budget
   --max-load N             Optional system load threshold (POSIX)
   --no-adaptive            Disable live memory/load feedback
@@ -86,7 +87,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
     else if (key === '--doctor') result.doctor = true;
     else if (key === '--no-adaptive') result.scheduler = { ...result.scheduler, adaptive: false };
     else if (key === '--no-jobserver') result.scheduler = { ...result.scheduler, jobserver: false };
-    else if (['--compiler', '--toolchain-dir', '--cache-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--pgo-value-counters-per-site', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--memory-mib', '--max-load'].includes(key)) {
+    else if (['--compiler', '--toolchain-dir', '--cache-dir', '--jobs', '--lto', '--pgo', '--pgo-dir', '--pgo-value-counters-per-site', '--target', '--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--pgo-jobs', '--memory-mib', '--max-load'].includes(key)) {
       const value = inline ?? requiredValue(i++, key);
       if (!value) throw new Error(`Empty value for ${key}`);
       if (key === '--compiler') {
@@ -100,10 +101,10 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
         const jobs = Number(value);
         if (!Number.isSafeInteger(jobs) || jobs < 1) throw new Error(`Invalid jobs: ${value}`);
         result.jobs = jobs;
-      } else if (['--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs'].includes(key)) {
+      } else if (['--compile-jobs', '--archive-jobs', '--link-jobs', '--task-jobs', '--pgo-jobs'].includes(key)) {
         const count = Number(value);
         if (!Number.isSafeInteger(count) || count < 1) throw new Error(`Invalid ${key}: ${value}`);
-        const pool = key.slice(2, -5);
+        const pool = key === '--pgo-jobs' ? 'profile' : key.slice(2, -5);
         result.scheduler = { ...result.scheduler, pools: { ...result.scheduler?.pools, [pool]: count } };
       } else if (key === '--memory-mib' || key === '--max-load') {
         const number = Number(value);

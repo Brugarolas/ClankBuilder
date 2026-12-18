@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 
 export type ActionKind = 'compile' | 'assemble' | 'archive' | 'link' | 'generate' | 'configure' | 'download' | 'test' | 'profile' | 'install';
-export type JobPool = 'compile' | 'archive' | 'link' | 'task';
+export type JobPool = 'compile' | 'archive' | 'link' | 'task' | 'profile';
 export interface ActionResources {
   readonly pool: JobPool;
   readonly cpu: number;

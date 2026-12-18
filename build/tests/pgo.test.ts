@@ -85,7 +85,8 @@ for (const toolchain of [gcc, clang]) {
     const result = await builder.build();
     assert.equal(result.compiled, 4);
     assert.equal(result.linked, 4);
-    assert.deepEqual((await readFile(join(root, 'training.log'), 'utf8')).trim().split(/\r?\n/),
+    assert.equal(result.pgo?.inputs, 2);
+    assert.deepEqual((await readFile(join(root, 'training.log'), 'utf8')).trim().split(/\r?\n/).sort(),
       [join(root, 'training', 'first.data'), join(root, 'training', 'nested', 'second.data')].sort());
     const commands = JSON.parse(await readFile(join(result.buildDir, 'compile_commands.json'), 'utf8')) as { arguments: string[] }[];
     assert.ok(commands.every(command => command.arguments.some(arg => arg.startsWith('-fprofile-use'))));
@@ -133,6 +134,8 @@ test('PGO validation and dry-run never train or create outputs', { skip: !availa
   await assert.rejects(builder.build({ pgoTraining: { inputs: ['training'], target: 'core' } }), /selected executable/);
   await assert.rejects(builder.build({ pgo: 'use' }), /No usable PGO profiles/);
   await assert.rejects(builder.build({ pgoTraining: { inputs: ['training'], timeoutMs: 0 } }), /timeoutMs/);
+  await assert.rejects(builder.build({ pgoTraining: { inputs: ['training'], jobs: 0 } }), /jobs/);
+  await assert.rejects(builder.build({ pgoTraining: { inputs: ['training'], memoryMiB: 0 } }), /memoryMiB/);
   const planned = await builder.build({ dryRun: true });
   assert.equal(planned.compiled, 4);
   assert.equal(existsSync(join(root, 'build-ts')), false);
@@ -150,6 +153,43 @@ test('failed training stops before profile-use compilation', { skip: !available(
   await assert.rejects(project(root, gcc).build(), /PGO training failed/);
   const commands = JSON.parse(await readFile(join(root, 'build-ts', `release-${gcc}-${detectToolchain(gcc).hostArch}-pgo`, 'compile_commands.json'), 'utf8')) as { arguments: string[] }[];
   assert.ok(commands.every(command => command.arguments.includes('-fprofile-generate')));
+});
+
+test('serial GCC training needs no gcov-tool and accumulates all inputs', { skip: !available(gcc) }, async t => {
+  const root = await fixture(t);
+  const result = await project(root, gcc).build({ jobs: 2, pgoTraining: {
+    inputs: ['training'], extensions: ['.data'], args: ['--input'], jobs: 1,
+    gcovTool: 'deliberately-missing-gcov-tool',
+  } });
+  assert.equal(result.pgo!.training.peakActive, 1);
+  assert.equal(result.pgo!.merging!.actions, 0);
+  assert.equal((await collectFiles(result.buildDir, '.gcda')).length, 2);
+  assert.equal((await readFile(join(root, 'training.log'), 'utf8')).trim().split(/\r?\n/).length, 2);
+});
+
+test('failed parallel training cancels another active input before returning', { skip: !available(gcc) }, async t => {
+  const root = await fixture(t);
+  await writeFile(join(root, 'training', 'first.data'), 'x');
+  await writeFile(join(root, 'training', 'nested', 'second.data'), 's');
+  const path = join(root, 'main.c');
+  await writeFile(path, (await readFile(path, 'utf8')).replace("if (n == 'x') return 9;", `
+  if (n == 's') {
+    FILE *marker = fopen("sleeping", "w"); if (!marker) return 11;
+    fputs("active", marker); fclose(marker);
+    for (;;) {} /* The other input's failure must cancel this process. */
+  }
+  if (n == 'x') {
+    for (;;) {
+      FILE *marker = fopen("sleeping", "r");
+      if (marker) { fclose(marker); return 9; }
+    }
+  }`));
+  await assert.rejects(project(root, gcc).build({ jobs: 2,
+    scheduler: { adaptive: false, memoryMiB: 4096, jobserver: false },
+    pgoTraining: { inputs: ['training'], extensions: ['.data'], args: ['--input'], timeoutMs: 3000 },
+  }), /PGO training failed/);
+  assert.equal(existsSync(join(root, 'sleeping')), true);
+  assert.equal(existsSync(join(root, 'training.log')), false);
 });
 
 test('successful exit without profiles cannot silently produce a PGO build', { skip: !available(gcc) }, async t => {

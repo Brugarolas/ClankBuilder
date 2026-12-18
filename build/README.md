@@ -67,15 +67,21 @@ await builder.build({ profile: 'release' });
 ```
 
 This builds with instrumentation, runs the instrumented executable once per
-training file (directories are recursive), combines the profiles, then rebuilds
-with PGO. Add `target: 'app'` if multiple executables exist, `args: ['--batch']`
+training file in parallel Workers (directories are recursive), combines the profiles,
+then rebuilds with PGO. Add `target: 'app'` if multiple executables exist, `args: ['--batch']`
 for prefix arguments, or `args: file => ['--input', file, '--quiet']` for custom
 arguments. `cwd`, `timeoutMs` and a Clang `profdata` tool path are optional.
 
 Clang merges all raw profiles into `pgo-data/merged.profdata` using `llvm-profdata`.
-GCC/MinGW accumulates the training runs into its native per-object `.gcda` profile
-set. Both are supported for native release/relwithdebinfo builds; MSVC, clang-cl,
-Zig and cross-target matrices are unsupported. Each automatic build starts fresh
+GCC/MinGW isolates counters per Worker, merges them with a matching `gcov-tool`
+(optionally set `gcovTool`), then restores its native per-object `.gcda` profile set.
+Use training `jobs` or `--pgo-jobs` to cap concurrency, and `memoryMiB` to declare
+estimated training memory. Use training `jobs: 1` when inputs write shared files.
+The default pool uses all available CPUs; unchanged sources are filtered before
+requesting a Worker, so an unchanged build starts no Workers.
+
+Both compilers support native release/relwithdebinfo builds; MSVC, clang-cl, Zig
+and cross-target matrices are unsupported. Each automatic build starts fresh
 training. Failed training or absent profiles stop before the optimized build.
 
 `--pgo auto` uses the TypeScript training configuration; `--pgo off` disables it.

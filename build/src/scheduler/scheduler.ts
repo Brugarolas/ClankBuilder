@@ -85,7 +85,7 @@ export async function schedule(plan: BuildPlan, policy: ResourcePolicy, server: 
   const active = new Set<string>();
   const completions: Completion[] = [];
   let notify: (() => void) | undefined;
-  const pools: Record<JobPool, number> = { compile: 0, archive: 0, link: 0, task: 0 };
+  const pools: Record<JobPool, number> = { compile: 0, archive: 0, link: 0, task: 0, profile: 0 };
   let cpu = 0, memory = 0, completed = 0, peakActive = 0, peakCpu = 0, peakReservedMiB = 0;
   let failed = false; let failure: unknown;
   const cost = (node: PlannedAction) => Math.min(policy.jobs, node.action.resources.cpu);
