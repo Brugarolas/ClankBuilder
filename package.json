@@ -36,7 +36,8 @@
     "upload:npm:dry_run": "bun run scripts/upload_npm.ts --dry-run",
     "build:cpu-features": "bun run build/cpu_features.build.ts",
     "build:cpu-features:native": "bun run build/cpu_features.build.ts --native",
-    "pretest": "node --experimental-strip-types build/cpu_features.build.ts --native"
+    "pretest": "node --experimental-strip-types build/cpu_features.build.ts --native",
+    "build:llvm-tblgen": "bun run build/llvm_tblgen.build.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

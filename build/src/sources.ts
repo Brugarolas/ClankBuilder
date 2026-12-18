@@ -1,6 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { SourceInput } from './types.ts';
+import { resolveBuildPath } from './build-path.ts';
 
 const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache', '.clank-cache']);
 const COMPILE_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm']);
@@ -24,12 +25,13 @@ export function globRegex(pattern: string): RegExp {
   return new RegExp(out + '$');
 }
 
-export async function discoverSources(root: string, inputs: readonly SourceInput[], buildDir?: string): Promise<string[]> {
+export async function discoverSources(root: string, inputs: readonly SourceInput[], buildDir?: string, configurationDir = buildDir): Promise<string[]> {
   const result = new Set<string>();
   const absBuild = buildDir ? resolve(buildDir) : undefined;
   for (const input of inputs) {
-    if (typeof input === 'string') {
-      const absolute = resolve(root, input);
+    if (typeof input === 'string' || input.kind === 'build-path') {
+      if (typeof input !== 'string' && !configurationDir) throw new Error('Generated sources require a build configuration directory');
+      const absolute = resolveBuildPath(root, configurationDir ?? root, input);
       if (!COMPILE_EXTENSIONS.has(extname(absolute))) throw new Error(`Not a compilable source: ${input}`);
       result.add(absolute);
       continue;

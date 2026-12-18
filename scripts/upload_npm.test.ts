@@ -46,7 +46,7 @@ test('packed library preserves the API and types and supports consumer tree shak
     await writeFile(join(consumer, 'package.json'), '{"type":"module"}\n');
     await writeFile(join(consumer, 'consumer.ts'), `
 import ProjectBuilder, { ProjectBuilder as Named, sourceTree, runBuildCli,
-  getCpuFeatures, getCrossCpuFeatures, hasCpuFeature, type CpuFeatureOverrides,
+  getCpuFeatures, getCrossCpuFeatures, hasCpuFeature, buildPath, type CpuFeatureOverrides,
   type ProjectSettings, type BuildResult, type Definitions } from 'clank-builder';
 const definitions: Definitions = { FEATURE: 1 };
 const settings: ProjectSettings = { defines: definitions };
@@ -63,6 +63,11 @@ const assumed: boolean = getCrossCpuFeatures('x64', crossProfile).CLANK_CPU_X86_
 const crossSettings: ProjectSettings = { crossCpuFeatures: crossProfile };
 builder.addCrossTarget('x86_64-linux-musl', { crossCpuFeatures: crossProfile });
 void assumed; void crossSettings;
+builder.addConfigureHeader({ name: 'config', output: buildPath('include/config.h'),
+  configure: async checks => ({ HAVE_STDINT: await checks.hasHeader('stdint.h') }) });
+builder.addHostExecutable('generator', { sources: ['generator.c'] });
+builder.addGenerator({ name: 'generated', tool: { target: 'generator' }, inputs: ['schema.txt'],
+  outputs: [buildPath('generated.c')], args: ctx => [ctx.inputs[0], ctx.outputs[0]] });
 `);
     run(['node', join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
       '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'consumer.ts'], consumer);
@@ -98,10 +103,25 @@ try {
   assert.equal(pool.report.peakActive, 2);
   assert.equal(new Set(commands.map(result => result.workerId)).size, 2);
 } finally { await pool.close(); }
+const fs = await import('node:fs/promises');
+const path = await import('node:path');
+const project = path.join(process.cwd(), 'native-' + (process.versions.bun ? 'bun' : 'node'));
+await fs.mkdir(project, { recursive: true });
+const builder = new library.ProjectBuilder({ rootDir: project, cpuFeatures: false, jobs: 2,
+  includeDirs: [library.buildPath('include')] });
+builder.addConfigureHeader({ name: 'config', output: library.buildPath('include/config.h'),
+  configure: async checks => ({ HAVE_STDINT: await checks.hasHeader('stdint.h') }) });
+builder.addGenerator({ name: 'generate', tool: process.execPath, inputs: [], outputs: [library.buildPath('generated.c')],
+  args: ctx => ['-e', 'require("node:fs").writeFileSync(process.argv[1], "#include <config.h>" + String.fromCharCode(10) + "int generated(void) { return HAVE_STDINT; }")', ctx.outputs[0]] });
+builder.addStaticLibrary('generated', { sources: [library.buildPath('generated.c')], tasks: ['config', 'generate'] });
+const cold = await builder.build();
+assert.equal(cold.compiled, 1);
+const warm = await builder.build();
+assert.equal(warm.workers.completedCommands, 0);
 console.log('packed library OK');
 `);
     for (const runtime of ['node', process.execPath]) {
-      expect(run([runtime, '--experimental-strip-types', 'consumer.mjs'], consumer).trim()).toBe('packed library OK');
+      expect(run([runtime, '--experimental-strip-types', 'consumer.mjs'], consumer).trim().endsWith('packed library OK')).toBe(true);
     }
 
     const entry = join(consumer, 'tree-shaking.ts');

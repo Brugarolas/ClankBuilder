@@ -10,10 +10,13 @@ import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, vali
 import { ArtifactCache } from './src/artifact-cache.ts';
 import { acquireBuildLock } from './src/build-lock.ts';
 import { cpuFeaturesForTarget, cpuFeaturesHeader } from './src/cpu-features.ts';
+import { createConfigureHeaderTask, type ConfigureHeaderOptions } from './src/configure.ts';
+import { createGeneratorTask } from './src/generators.ts';
+import { resolveBuildPath } from './src/build-path.ts';
 import { IncludeState, parseIncludeSearch, type DirectoryDigest } from './src/include-state.ts';
 import { CommandError, displayCommand, runProcess } from './src/process.ts';
 import { discoverSources, isSubPath, validateName } from './src/sources.ts';
-import { normalizeArchitecture } from './arch.ts';
+import { arch as hostArchitecture, normalizeArchitecture } from './arch.ts';
 import { BuildGraph, artifactKey } from './src/graph/build-graph.ts';
 import { schedule, type SchedulerReport } from './src/scheduler/scheduler.ts';
 import { resourcePolicy } from './src/scheduler/resources.ts';
@@ -21,10 +24,10 @@ import { WorkerPool, type WorkerLease } from './src/scheduler/worker-pool.ts';
 import { openJobserver } from './src/scheduler/jobserver.ts';
 import { mergeGccProfiles } from './src/pgo-workers.ts';
 import { collectFiles, findGcovTool, findProfdata, hasProfileData, trainingFiles, DEFAULT_PGO_VALUE_COUNTERS_PER_SITE, validatePgoValueCountersPerSite, clangValueProfileFlags, hasValueProfileCounterExhaustion } from './src/pgo.ts';
-import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalReport } from './src/types.ts';
+import type { BuildOverrides, BuildResult, Definitions, LtoMode, PgoMode, PgoTrainingOptions, Profile, ProjectSettings, ResolvedCompiler, SourceInput, Target, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalReport, FileInput, BuildGenerator } from './src/types.ts';
 
-export { sourceTree } from './src/types.ts';
-export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, BuildOverrides, BuildResult, ToolchainName, Profile, LtoMode, PgoMode, PgoTraining, PgoTrainingOptions, Definitions, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalCacheOptions, IncrementalReport } from './src/types.ts';
+export { sourceTree, buildPath } from './src/types.ts';
+export type { SourceTree, SourceInput, Target, TargetKind, ProjectSettings, BuildOverrides, BuildResult, ToolchainName, Profile, LtoMode, PgoMode, PgoTraining, PgoTrainingOptions, Definitions, BuildTask, TaskContext, GitCheckoutOptions, CrossTargetOptions, CrossTargetOverride, SchedulerOptions, IncrementalCacheOptions, IncrementalReport, FileInput, BuildGenerator } from './src/types.ts';
 
 /** Name of the merged Clang profile expected in the PGO data directory. */
 export const CLANG_MERGED_PROFILE = 'merged.profdata';
@@ -71,8 +74,9 @@ function pgoFlags(pgo: Exclude<PgoMode, true>, tc: ResolvedCompiler, dataDir: st
 }
 
 interface CachedAction { fingerprint: string; outputFingerprint: string; }
+interface CachedTask extends CachedAction { dependencies?: string[]; searchPaths?: string[]; searchFingerprint?: string; }
 interface CachedUnit extends CachedAction { dependencies: string[]; searchPaths: string[]; searchFingerprint: string; }
-interface CacheFile { version: 3; units: Record<string, CachedUnit>; links: Record<string, CachedAction>; tasks: Record<string, CachedAction>; files: Record<string, FileDigest>; directories: Record<string, DirectoryDigest>; timings?: Record<string, number>; }
+interface CacheFile { version: 3; units: Record<string, CachedUnit>; links: Record<string, CachedAction>; tasks: Record<string, CachedTask>; files: Record<string, FileDigest>; directories: Record<string, DirectoryDigest>; timings?: Record<string, number>; }
 interface BuildUnit { source: string; object: string; depfile: string; args: string[]; includes: string[]; }
 interface BuildTargetData { target: Target; sources: string[]; objects: string[]; output: string; }
 
@@ -205,6 +209,9 @@ export default class ProjectBuilder {
   private readonly settings: ProjectSettings;
   private readonly targets = new Map<string, Target>();
   private readonly tasks = new Map<string, BuildTask>();
+  private readonly generators = new Map<string, BuildGenerator>();
+  private outputScanBase?: string;
+  private readonly hostExecutables = new Map<string, Target>();
   private readonly crossTargets = new Map<string, CrossTargetOptions>();
   private readonly legacySources: SourceInput[] = [];
   private legacyName = 'app';
@@ -238,12 +245,45 @@ export default class ProjectBuilder {
   /** Register an arbitrary TypeScript build task, such as code generation. */
   addTask(task: BuildTask): this {
     validateName(task.name);
-    if (this.tasks.has(task.name) || this.targets.has(task.name)) throw new Error(`Duplicate task name: ${task.name}`);
-    if ((task.outputs ?? []).some(x => !isSubPath(this.root, resolve(this.root, x)))) {
+    if (this.tasks.has(task.name) || this.targets.has(task.name) || this.hostExecutables.has(task.name)) throw new Error(`Duplicate task name: ${task.name}`);
+    if ((task.outputs ?? []).some(x => typeof x === 'string' && !isSubPath(this.root, resolve(this.root, x)))) {
       throw new Error(`Task ${task.name}: outputs must be inside the project`);
     }
     this.tasks.set(task.name, task);
     return this;
+  }
+
+  addConfigureHeader(options: ConfigureHeaderOptions): this {
+    return this.addTask(createConfigureHeaderTask(options));
+  }
+
+  addGenerator(generator: BuildGenerator): this {
+    this.addTask(createGeneratorTask(generator));
+    this.generators.set(generator.name, generator);
+    return this;
+  }
+
+  addHostExecutable(name: string, options: Omit<Target, 'name' | 'kind'>): this {
+    validateName(name);
+    if (this.targets.has(name) || this.hostExecutables.has(name) || this.tasks.has(name)) throw new Error(`Duplicate target name: ${name}`);
+    this.hostExecutables.set(name, { ...options, name, kind: 'executable' });
+    return this;
+  }
+
+  private taskNames(initial: readonly string[]): Set<string> {
+    const key = (input: FileInput) => typeof input === 'string' ? resolve(this.root, input) : `build:${input.path}`;
+    const owners = new Map<string, string[]>();
+    for (const task of this.tasks.values()) for (const output of task.outputs ?? []) {
+      const names = owners.get(key(output)) ?? []; names.push(task.name); owners.set(key(output), names);
+    }
+    const pending = [...initial], selected = new Set<string>();
+    for (let i = 0; i < pending.length; i++) {
+      const name = pending[i]; if (selected.has(name)) continue;
+      const task = this.tasks.get(name); if (!task) throw new Error(`Unknown build task: ${name}`);
+      selected.add(name); pending.push(...(task.dependencies ?? []));
+      for (const input of task.inputs ?? []) pending.push(...(owners.get(key(input)) ?? []));
+    }
+    return selected;
   }
 
   /**
@@ -390,7 +430,9 @@ export default class ProjectBuilder {
   private graph(only: readonly string[] | undefined): Target[] {
     const resolved: Target[] = [];
     const state = new Map<string, 'visiting' | 'done'>();
-    for (const root of only?.length ? only : this.targets.keys()) {
+    const roots = only?.length ? [...only] : [...this.targets.keys()];
+    const requested = new Set(roots);
+    for (const root of roots) {
       if (state.get(root) === 'done') continue;
       const stack: { name: string; next: number }[] = [{ name: root, next: 0 }];
       while (stack.length) {
@@ -400,7 +442,14 @@ export default class ProjectBuilder {
         state.set(frame.name, 'visiting');
         const dependencies = target.dependencies ?? [];
         if (frame.next === dependencies.length) {
-          state.set(frame.name, 'done'); resolved.push(target); stack.pop(); continue;
+          state.set(frame.name, 'done'); resolved.push(target); stack.pop();
+          for (const name of this.taskNames(target.tasks ?? [])) {
+            const tool = this.generators.get(name)?.tool;
+            if (tool && typeof tool === 'object' && 'target' in tool && this.targets.has(tool.target) && !requested.has(tool.target)) {
+              requested.add(tool.target); roots.push(tool.target);
+            }
+          }
+          continue;
         }
         const name = dependencies[frame.next++];
         if (state.get(name) === 'visiting') throw new Error(`Cyclic target dependency at ${name}`);
@@ -411,7 +460,7 @@ export default class ProjectBuilder {
   }
 
   private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = [], cpuHeader?: string): BuildUnit[] {
-    const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolve(this.root, p));
+    const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolveBuildPath(this.root, dir, p));
     const platform = tc.targetPlatform ?? process.platform;
     const operatingSystem = platform === 'win32' ? 'windows' : platform === 'linux' ? 'linux' : platform === 'darwin' ? 'macos' : 'other';
     const architecture = tc.hostArch === 'arm64' ? 'arm64' : tc.hostArch === 'x64' ? 'x86_64' : 'other';
@@ -580,8 +629,61 @@ export default class ProjectBuilder {
     } finally { try { await workers?.close(); } finally { await release(); } }
   }
 
+  private async claimOutput(): Promise<void> {
+    await mkdir(this.outputBase, { recursive: true });
+    const markerPath = join(this.outputBase, '.bruga-build.json');
+    if (await validFile(markerPath)) {
+      const existing: unknown = JSON.parse(await readFile(markerPath, 'utf8'));
+      if (!existing || typeof existing !== 'object' || (existing as { root?: string }).root !== this.root) {
+        throw new Error(`Build directory belongs to a different project: ${this.outputBase}`);
+      }
+    } else if ((await (await import('node:fs/promises')).readdir(this.outputBase)).length > 0) {
+      throw new Error(`Refusing to use an existing unowned build directory: ${this.outputBase}`);
+    } else await writeAtomic(markerPath, JSON.stringify({ root: this.root, version: 1 }) + '\n');
+  }
+
   private async buildUnlocked(options: BuildOverrides, workers?: WorkerPool): Promise<BuildResult> {
-    if (!this.crossTargets.size) return await this.buildOne(options, undefined, undefined, undefined, workers);
+    const explicitHost = options.only?.filter(name => this.hostExecutables.has(name)) ?? [];
+    const productOnly = options.only?.filter(name => !this.hostExecutables.has(name));
+    const productTargets = productOnly && !productOnly.length ? [] : this.graph(productOnly);
+    const required = new Set(explicitHost);
+    if (!productTargets.length && !options.only) for (const name of this.hostExecutables.keys()) required.add(name);
+    for (const target of productTargets) for (const taskName of this.taskNames(target.tasks ?? [])) {
+      const tool = this.generators.get(taskName)?.tool;
+      if (tool && typeof tool === 'object' && 'target' in tool && this.hostExecutables.has(tool.target)) required.add(tool.target);
+    }
+    let hostResult: BuildResult | undefined;
+    const hostTools: Record<string, string> = {};
+    if (required.size) {
+      if (!options.dryRun) await this.claimOutput();
+      const host = new ProjectBuilder({ ...this.settings, ...this.settings.host,
+        host: undefined, rootDir: this.root, buildDir: relative(this.root, join(this.outputBase, 'host-tools')),
+        toolchain: this.settings.host?.toolchain ?? 'auto', toolchainDir: this.settings.host?.toolchainDir,
+        profile: this.settings.host?.profile ?? 'release', lto: this.settings.host?.lto ?? false,
+        pgo: false, pgoTraining: undefined });
+      host.outputScanBase = this.outputScanBase ?? this.outputBase;
+      for (const [name, target] of this.targets) host.targets.set(name, target);
+      for (const [name, target] of this.hostExecutables) host.targets.set(name, target);
+      for (const [name, task] of this.tasks) host.tasks.set(name, task);
+      for (const [name, generator] of this.generators) host.generators.set(name, generator);
+      const release = options.dryRun ? undefined : await acquireBuildLock(host.outputBase);
+      try { hostResult = await host.buildUnlocked({ only: [...required], jobs: options.jobs,
+        scheduler: options.scheduler, cache: options.cache, rebuild: options.rebuild,
+        verbose: options.verbose, explain: options.explain, dryRun: options.dryRun }, workers); }
+      finally { await release?.(); }
+      for (const name of this.hostExecutables.keys()) if (hostResult.outputs[name]) hostTools[name] = hostResult.outputs[name];
+    }
+    if (!productTargets.length && hostResult) return { ...hostResult, hostTools };
+    const result = await this.buildProducts({ ...options, only: productOnly }, workers, hostTools);
+    return hostResult ? { ...result, hostTools,
+      compiled: result.compiled + hostResult.compiled, reused: result.reused + hostResult.reused,
+      linked: result.linked + hostResult.linked, durationMs: result.durationMs + hostResult.durationMs,
+      scheduler: mergeReports(hostResult.scheduler, result.scheduler),
+      incremental: mergeIncremental(hostResult.incremental, result.incremental) } : result;
+  }
+
+  private async buildProducts(options: BuildOverrides, workers?: WorkerPool, hostTools: Readonly<Record<string, string>> = {}): Promise<BuildResult> {
+    if (!this.crossTargets.size) return await this.buildOne(options, undefined, undefined, undefined, workers, hostTools);
     if (options.pgo ?? this.settings.pgo) throw new Error('PGO is not supported for cross-target matrices; use a native GCC or Clang build.');
     if (options.toolchain && options.toolchain !== 'zig' && options.toolchain !== 'auto') {
       throw new Error('Registered cross targets require Zig; remove --compiler or choose zig.');
@@ -593,7 +695,7 @@ export default class ProjectBuilder {
     let scheduler = mergeReports();
     for (const [triple, configuration] of this.crossTargets) {
       console.log(`[cross] ${triple}`);
-      const result = await this.buildOne({ ...options, toolchain: 'zig' }, triple, configuration, undefined, workers);
+      const result = await this.buildOne({ ...options, toolchain: 'zig' }, triple, configuration, undefined, workers, hostTools);
       results[triple] = result;
       scheduler = mergeReports(scheduler, result.scheduler);
       compiled += result.compiled;
@@ -609,7 +711,7 @@ export default class ProjectBuilder {
   }
 
   private async buildWithPgo(
-    options: BuildOverrides, tc: ResolvedCompiler, targets: readonly Target[], dir: string, pgoDir: string, workers?: WorkerPool,
+    options: BuildOverrides, tc: ResolvedCompiler, targets: readonly Target[], dir: string, pgoDir: string, workers?: WorkerPool, hostTools: Readonly<Record<string, string>> = {},
   ): Promise<BuildResult> {
     const started = performance.now();
     // Validate the compiler before compiling anything or executing training inputs.
@@ -656,7 +758,7 @@ export default class ProjectBuilder {
     const completedTasks = new Set<string>();
     console.log('[PGO 1/4] Building instrumented executable');
     if (clang) console.log(`[PGO] Clang static value-profile reservation: ${valueCounters} counters/site (average)`);
-    const generated = await this.buildOne({ ...phaseOptions, pgo: 'generate' }, undefined, undefined, completedTasks, workers);
+    const generated = await this.buildOne({ ...phaseOptions, pgo: 'generate' }, undefined, undefined, completedTasks, workers, hostTools);
     let rawDir = join(pgoDir, 'training-<run>');
     if (!options.dryRun) {
       await mkdir(pgoDir, { recursive: true });
@@ -749,7 +851,7 @@ export default class ProjectBuilder {
       }
     }
     console.log('[PGO 4/4] Building optimized executable');
-    const optimized = await this.buildOne({ ...phaseOptions, pgo: 'use' }, undefined, undefined, completedTasks, workers);
+    const optimized = await this.buildOne({ ...phaseOptions, pgo: 'use' }, undefined, undefined, completedTasks, workers, hostTools);
     return { ...optimized, compiled: generated.compiled + optimized.compiled,
       reused: generated.reused + optimized.reused, linked: generated.linked + optimized.linked,
       durationMs: performance.now() - started,
@@ -764,6 +866,7 @@ export default class ProjectBuilder {
     crossOptions?: CrossTargetOptions,
     completedTasks = new Set<string>(),
     workers?: WorkerPool,
+    hostTools: Readonly<Record<string, string>> = {},
   ): Promise<BuildResult> {
     const started = performance.now();
     const tc = detectToolchain(options.toolchain ?? this.settings.toolchain ?? 'auto', {
@@ -823,7 +926,7 @@ export default class ProjectBuilder {
     // Both PGO phases share one directory: GCC keys its profiles by object path.
     const dir = join(this.outputBase, `${profile}-${tc.name}-${targetLabel}${lto ? `-${lto}lto` : ''}${pgo ? '-pgo' : ''}`);
     const pgoDir = resolve(this.root, options.pgoDir ?? this.settings.pgoDir ?? join(dir, 'pgo-data'));
-    if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir, workers);
+    if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir, workers, hostTools);
     const pgoArgs = pgoFlags(pgo, tc, pgoDir);
     // Reserve more value-profile nodes only while compiling instrumented C/C++.
     // IR instrumentation is emitted by Clang before LTO linking, so the linker
@@ -837,16 +940,7 @@ export default class ProjectBuilder {
       throw new Error(`No usable PGO profiles; run an instrumented (--pgo generate) build and train it first.`);
     }
     if (!options.dryRun) {
-      await mkdir(this.outputBase, { recursive: true });
-      const markerPath = join(this.outputBase, '.bruga-build.json');
-      if (await validFile(markerPath)) {
-        const existing: unknown = JSON.parse(await readFile(markerPath, 'utf8'));
-        if (!existing || typeof existing !== 'object' || (existing as { root?: string }).root !== this.root) {
-          throw new Error(`Build directory belongs to a different project: ${this.outputBase}`);
-        }
-      } else if (existsSync(this.outputBase) && (await (await import('node:fs/promises')).readdir(this.outputBase)).length > 0) {
-        throw new Error(`Refusing to use an existing unowned build directory: ${this.outputBase}`);
-      } else await writeAtomic(markerPath, JSON.stringify({ root: this.root, version: 1 }) + '\n');
+      await this.claimOutput();
       // Claim/validate the output directory before creating any PGO children.
       // Otherwise a fresh Clang build rejects its own pgo-data as unowned.
       if (pgo === 'generate' && isClangDriver(tc)) await mkdir(pgoDir, { recursive: true });
@@ -869,8 +963,10 @@ export default class ProjectBuilder {
     const cacheEnabled = cacheOptions !== false;
     const cacheDirectory = resolve(this.root, (cacheOptions && cacheOptions.directory) || '.clank-cache');
     const hash = new ContentFingerprints(cache.files, cacheEnabled && (cacheOptions ? cacheOptions.trustFileMetadata !== false : true));
-    const includeState = new IncludeState(new Set([this.outputBase, cacheDirectory, `${this.outputBase}.clank-lock`]), cache.directories,
-      cacheEnabled && cacheOptions.trustFileMetadata !== false);
+    const includeState = new IncludeState(new Set([this.outputScanBase ?? this.outputBase, this.outputBase, cacheDirectory,
+      `${this.outputBase}.clank-lock`, pgoDir,
+      ...['obj', 'lib', 'bin', '.configure', 'cache.json', 'cache.in-progress', 'compile_commands.json'].map(name => join(dir, name))]), cache.directories,
+      cacheEnabled && cacheOptions.trustFileMetadata !== false, new Map([[dir, ['.preprocess-']]]));
     const artifacts = cacheEnabled && !pgo && tc.family === 'gnu' ? new ArtifactCache(cacheDirectory) : undefined;
     const envKey = environmentKey(tc.env, [...COMPILER_ENV, ...(cacheOptions ? cacheOptions.envInputs ?? [] : [])]);
     const toolFiles = [...new Set([tc.cCompiler, tc.cxxCompiler, tc.linker, tc.librarian])];
@@ -916,9 +1012,12 @@ export default class ProjectBuilder {
     let compiled = 0, reused = 0, linked = 0;
     let report = mergeReports();
     const taskGraph = new BuildGraph();
+    const graph = new BuildGraph();
+    const resolveInput = (input: FileInput) => resolveBuildPath(this.root, dir, input);
+    const executablePaths = { ...hostTools, ...Object.fromEntries(targets.filter(target => target.kind === 'executable').map(target => [target.name, outputPath(dir, target, tc)])) };
     const taskOwners = new Map<string, string[]>();
     for (const task of this.tasks.values()) for (const output of task.outputs ?? []) {
-      const key = artifactKey(resolve(this.root, output));
+      const key = artifactKey(resolveInput(output));
       const names = taskOwners.get(key) ?? [];
       names.push(task.name); taskOwners.set(key, names);
     }
@@ -932,35 +1031,72 @@ export default class ProjectBuilder {
       if (!task) throw new Error(`Unknown build task: ${name}`);
       selectedTasks.add(name);
       pendingTasks.push(...(task.dependencies ?? []));
-      for (const input of task.inputs ?? []) {
-        pendingTasks.push(...(taskOwners.get(artifactKey(resolve(this.root, input))) ?? []));
+      for (const input of [...(task.inputs ?? []), ...(cache.tasks[name]?.dependencies ?? [])]) {
+        pendingTasks.push(...(taskOwners.get(artifactKey(resolveInput(input))) ?? []));
       }
     }
     const taskOutputs = new Set<string>();
     for (const name of selectedTasks) {
       const task = this.tasks.get(name)!;
       const id = `task:${name}`;
-      const outputs = (task.outputs ?? []).map(p => resolve(this.root, p));
+      const outputs = (task.outputs ?? []).map(resolveInput);
       for (const output of outputs) taskOutputs.add(artifactKey(output));
-      const inputs = [...(task.inputs ?? []), ...(task.tools ?? [])].map(p => resolve(this.root, p));
+      const inputs = [...(task.inputs ?? []), ...(task.tools ?? [])].map(p => resolveBuildPath(this.root, dir, p));
       for (const dep of task.dependencies ?? []) {
-        for (const path of this.tasks.get(dep)?.outputs ?? []) inputs.push(resolve(this.root, path));
+        for (const path of this.tasks.get(dep)?.outputs ?? []) inputs.push(resolveInput(path));
       }
-      taskGraph.add({ id, kind: 'generate', label: name, inputs, outputs,
-        dependencies: (task.dependencies ?? []).filter(dep => !completedTasks.has(dep)).map(dep => `task:${dep}`),
+      if (task.usesToolchain && cpuHeader) inputs.push(cpuHeader);
+      const generator = this.generators.get(name);
+      if (generator) {
+        if (typeof generator.tool === 'object' && 'target' in generator.tool) {
+          const toolName = generator.tool.target;
+          if (!hostTools[toolName] && (this.targets.get(toolName)?.kind !== 'executable' ||
+            ![normalizeArchitecture(process.arch), hostArchitecture()].includes(tc.hostArch) || (tc.targetPlatform ?? process.platform) !== process.platform)) {
+            throw new Error(`Generator ${name}: ${toolName} must be a native executable; use addHostExecutable()`);
+          }
+          if (!executablePaths[toolName]) throw new Error(`Generator ${name}: unknown executable ${toolName}`);
+          inputs.push(executablePaths[toolName]);
+        } else inputs.push(resolveInput(generator.tool));
+      }
+      const discovered = cache.tasks[name]?.dependencies ?? [];
+      const dependencyTasks = [...new Set([...(task.dependencies ?? []),
+        ...[...inputs, ...discovered].flatMap(input => taskOwners.get(artifactKey(input)) ?? [])])];
+      if (task.phase !== 'build' && dependencyTasks.some(dep => this.tasks.get(dep)?.phase === 'build')) {
+        throw new Error(`Prepare task ${name} cannot depend on a build-phase task`);
+      }
+      (task.phase === 'build' ? graph : taskGraph).add({ id, kind: 'generate', label: name, inputs: [...inputs, ...discovered], outputs,
+        dependencies: dependencyTasks.filter(dep => !completedTasks.has(dep) && (this.tasks.get(dep)?.phase === 'build') === (task.phase === 'build')).map(dep => `task:${dep}`),
         resources: { pool: 'task', cpu: task.cpuWeight ?? 1, memoryMiB: task.memoryMiB ?? 256 }, estimateMs: estimate(id, 500),
         run: async () => {
           if (options.dryRun) { console.log(`[dry-run] task: ${name}`); completedTasks.add(name); return; }
-          const fingerprint = await hash.group(inputs, [task.name, task.version ?? '0', task.action.toString(),
-            environmentKey(tc.env, [...COMPILER_ENV, ...(task.envInputs ?? [])]), ...outputs]);
-          let outputFingerprint = '';
-          try { if (outputs.length) outputFingerprint = await hash.outputs(outputs); } catch { /* Missing output. */ }
-          const previousTask = cache.tasks[name];
-          const validOutputs = outputFingerprint !== '' && previousTask?.outputFingerprint === outputFingerprint;
+          const tracked = new Set<string>(), directories = new Set<string>();
           const context: TaskContext = {
-            rootDir: this.root, buildDir: dir, env: tc.env,
+            rootDir: this.root, buildDir: dir, outputBase: this.outputScanBase ?? this.outputBase, env: tc.env,
+            compiler: tc, toolchainKey: await hash.group(task.usesToolchain && cpuHeader ? [cpuHeader] : [], [toolKey, environmentKey(tc.env, task.envInputs ?? [])]), executables: executablePaths,
+            resolve: resolveInput,
+            trackInputs: paths => { for (const path of paths) tracked.add(resolve(path)); },
+            trackDirectories: paths => { for (const path of paths) directories.add(resolve(path)); },
+            compileFlags: language => [...compileOptions(tc, profile, false, language, false, this.settings.threads ?? false),
+              ...(cpuHeader ? tc.family === 'msvc' ? [`/FI${cpuHeader}`] : ['-include', cpuHeader] : []),
+              ...asDefinitions(this.settings.defines, tc.family === 'msvc'),
+              ...(this.settings.includeDirs ?? []).map(input => `${tc.family === 'msvc' ? '/I' : '-I'}${resolveInput(input)}`),
+              ...(this.settings.commonFlags ?? []), ...(language === 'c' ? this.settings.cFlags ?? [] : this.settings.cxxFlags ?? [])],
+            linkFlags: () => [...(this.settings.linkFlags ?? []), ...(this.settings.libraries ?? []).flatMap(library => systemLib(library, tc))],
+            capture: (argv, cwd) => runCommand(workers, argv, { cwd: cwd ?? this.root, env: tc.env }),
             run: async (argv, cwd) => { await runCommand(workers, argv, { cwd: cwd ?? this.root, env: tc.env, printOutput: verbose }); },
           };
+          const extras = [task.name, task.version ?? '0', task.action.toString(),
+            environmentKey(tc.env, [...COMPILER_ENV, ...(task.envInputs ?? [])]), ...outputs,
+            ...(task.signature?.(context) ?? []),
+            ...(task.usesToolchain ? [toolKey, ...context.compileFlags('c'), ...context.compileFlags('cxx'), ...context.linkFlags()] : [])];
+          const previousTask = cache.tasks[name];
+          let fingerprint = await hash.group(inputs, extras);
+          try { fingerprint = await hash.group([...inputs, ...(previousTask?.dependencies ?? [])], extras); } catch { fingerprint = ''; /* Missing discovered input. */ }
+          let outputFingerprint = '';
+          try { if (outputs.length) outputFingerprint = await hash.outputs(outputs); } catch { /* Missing output. */ }
+          const searchMatches = !previousTask?.searchPaths?.length ||
+            await includeState.fingerprint(previousTask.searchPaths) === previousTask.searchFingerprint;
+          const validOutputs = outputFingerprint !== '' && previousTask?.outputFingerprint === outputFingerprint && searchMatches;
           if (options.rebuild || !validOutputs || previousTask?.fingerprint !== fingerprint) {
             explain(`task ${name}`, options.rebuild ? 'forced rebuild' : !validOutputs ? 'output missing, modified, or not cached' : 'callback, inputs, tools, version, or environment changed');
             await beforeMutation();
@@ -969,11 +1105,15 @@ export default class ProjectBuilder {
             const started = performance.now();
             await task.action(context);
             const elapsed = performance.now() - started;
+            await hash.assertUnchanged(inputs);
             for (const output of outputs) {
               if (!(await validFile(output))) throw new Error(`Task ${name} did not produce ${output}`);
               hash.invalidate(output);
             }
-            cache.tasks[name] = { fingerprint, outputFingerprint: outputs.length ? await hash.outputs(outputs) : '' };
+            const dependencies = [...tracked].sort(), searchPaths = [...directories].sort();
+            cache.tasks[name] = { fingerprint: await hash.group([...inputs, ...dependencies], extras),
+              outputFingerprint: outputs.length ? await hash.outputs(outputs) : '', dependencies, searchPaths,
+              searchFingerprint: await includeState.fingerprint(searchPaths) };
             completedTasks.add(name);
             return elapsed;
           }
@@ -982,7 +1122,6 @@ export default class ProjectBuilder {
         },
       });
     }
-    const graph = new BuildGraph();
     const unitsByTarget = new Map<string, BuildUnit[]>();
     const linkInputs = (target: Target, units: BuildUnit[]): string[] => {
       const inputs = units.map(x => x.object);
@@ -1008,7 +1147,7 @@ export default class ProjectBuilder {
       report = mergeReports(report, await schedule(taskGraph.plan(), policy, server, hooks));
       await flush();
       for (const target of targets) {
-        const sources = await discoverSources(this.root, target.sources, this.outputBase);
+        const sources = await discoverSources(this.root, target.sources, this.outputScanBase ?? this.outputBase, dir);
         if (!sources.length) throw new Error(`Target ${target.name}: no source files matched`);
         const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, compilePgoArgs, cpuHeader);
         unitsByTarget.set(target.name, units);
@@ -1024,7 +1163,8 @@ export default class ProjectBuilder {
           const kind = compileKind(unit.source);
           graph.add({ id, kind: kind === 'asm' ? 'assemble' : 'compile', label: relative(this.root, unit.source),
             inputs: [...new Set([unit.source, ...(previous?.dependencies ?? [])])],
-            outputs: tc.family === 'gnu' ? [unit.object, unit.depfile] : [unit.object], dependencies: [],
+            outputs: tc.family === 'gnu' ? [unit.object, unit.depfile] : [unit.object],
+            dependencies: [...this.taskNames(target.tasks ?? [])].filter(name => this.tasks.get(name)?.phase === 'build' && !completedTasks.has(name)).map(name => `task:${name}`),
             resources: { pool: 'compile', cpu: 1, memoryMiB: target.compileMemoryMiB ?? (kind === 'cxx' ? 768 : kind === 'asm' ? 64 : 256) },
             estimateMs: estimate(id, kind === 'cxx' ? 2000 : 500),
             run: async () => {
@@ -1117,7 +1257,7 @@ export default class ProjectBuilder {
                   if (stdout.diagnostic) console.log(stdout.diagnostic);
                   if (stderr.diagnostic) console.error(stderr.diagnostic);
                   const found = [...stdout.dependencies, ...stderr.dependencies];
-                  dependencies = found.length ? found : await scanHeaders(this.root, [...unit.includes, dirname(unit.source)], this.outputBase);
+                  dependencies = found.length ? found : await scanHeaders(this.root, [...unit.includes, dirname(unit.source)], this.outputScanBase ?? this.outputBase);
                 }
                 if (!(await validFile(unit.object))) throw new Error(`Compiler did not create ${unit.object}`);
                 dependencies = [...new Set([...dependencies, unit.source, ...(cpuHeader && kind !== 'asm' ? [cpuHeader] : [])])];
@@ -1228,6 +1368,7 @@ export default class ProjectBuilder {
       }
       const plan = graph.plan();
       for (const node of plan.nodes.values()) for (const output of node.action.outputs) {
+        if (node.action.id.startsWith('task:')) continue;
         if (taskOutputs.has(artifactKey(output))) {
           // A preparation callback may already have overwritten an old artifact.
           cache.units = {}; cache.links = {}; dirty = true;

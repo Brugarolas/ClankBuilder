@@ -17,3 +17,6 @@ export * from './src/scheduler/resources.ts';
 export * from './src/scheduler/scheduler.ts';
 export * from './src/scheduler/worker-pool.ts';
 export * from './cpu_arch.ts';
+export * from './src/build-path.ts';
+export * from './src/configure.ts';
+export * from './src/generators.ts';

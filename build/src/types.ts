@@ -34,6 +34,15 @@ export type ToolchainName = 'auto' | 'zig' | 'clang' | 'gcc' | 'clang-mingw' | '
 export type TargetKind = 'executable' | 'static' | 'shared';
 export type Definition = string | number | boolean | null;
 export type Definitions = Readonly<Record<string, Definition>>;
+export interface BuildPath { readonly kind: 'build-path'; readonly path: string; }
+export type FileInput = string | BuildPath;
+/** A path relative to the active build configuration, isolated per destination. */
+export function buildPath(path: string): BuildPath {
+  if (!path || /^(?:[/\\]|[a-zA-Z]:)/.test(path) || path.split(/[/\\]/).includes('..')) {
+    throw new Error(`Build path must stay inside its configuration: ${path}`);
+  }
+  return { kind: 'build-path', path };
+}
 
 export interface SourceTree {
   readonly kind: 'source-tree';
@@ -42,7 +51,7 @@ export interface SourceTree {
   readonly exclude: readonly string[];
 }
 
-export type SourceInput = string | SourceTree;
+export type SourceInput = FileInput | SourceTree;
 
 export function sourceTree(directory: string, options: { extensions?: readonly string[]; exclude?: readonly string[] } = {}): SourceTree {
   return {
@@ -56,7 +65,7 @@ export interface Target {
   readonly name: string;
   readonly kind: TargetKind;
   readonly sources: readonly SourceInput[];
-  readonly includeDirs?: readonly string[];
+  readonly includeDirs?: readonly FileInput[];
   readonly defines?: Definitions;
   readonly cFlags?: readonly string[];
   readonly cxxFlags?: readonly string[];
@@ -78,6 +87,17 @@ export interface TaskContext {
   readonly rootDir: string;
   readonly buildDir: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly compiler: ResolvedCompiler;
+  readonly toolchainKey: string;
+  readonly outputBase: string;
+  readonly executables: Readonly<Record<string, string>>;
+  resolve(path: FileInput): string;
+  compileFlags(language: 'c' | 'cxx'): readonly string[];
+  linkFlags(): readonly string[];
+  capture(argv: readonly string[], cwd?: string): Promise<ProcessResult>;
+  /** Declare dependencies discovered while a task runs, e.g. a generator depfile. */
+  trackInputs(paths: readonly string[]): void;
+  trackDirectories(paths: readonly string[]): void;
   run(argv: readonly string[], cwd?: string): Promise<void>;
 }
 
@@ -92,17 +112,41 @@ export interface GitCheckoutOptions {
 export interface BuildTask {
   readonly name: string;
   readonly dependencies?: readonly string[];
-  readonly inputs?: readonly string[];
-  readonly outputs?: readonly string[];
+  readonly inputs?: readonly FileInput[];
+  readonly outputs?: readonly FileInput[];
   readonly version?: string;
   /** Additional tool/configuration files and environment variables affecting this callback. */
-  readonly tools?: readonly string[];
+  readonly tools?: readonly FileInput[];
   readonly envInputs?: readonly string[];
   readonly memoryMiB?: number;
   readonly cpuWeight?: number;
+  /** prepare is the legacy pre-discovery phase; build tasks share the compilation DAG. */
+  readonly phase?: 'prepare' | 'build';
+  readonly usesToolchain?: boolean;
+  readonly signature?: (context: TaskContext) => readonly string[];
   readonly action: (context: TaskContext) => void | Promise<void>;
   /** Called for cached tasks to validate external state before continuing. */
   readonly verify?: (context: TaskContext) => void | Promise<void>;
+}
+
+export interface GeneratorContext extends TaskContext {
+  readonly tool: string;
+  readonly inputs: readonly string[];
+  readonly outputs: readonly string[];
+}
+export interface BuildGenerator {
+  readonly name: string;
+  /** Registered host/native executable, or a path to an existing native program. */
+  readonly tool: FileInput | { readonly target: string };
+  readonly args: readonly FileInput[] | ((context: GeneratorContext) => readonly string[]);
+  readonly inputs: readonly FileInput[];
+  readonly outputs: readonly FileInput[];
+  readonly depfile?: FileInput;
+  readonly dependencies?: readonly string[];
+  readonly version?: string;
+  readonly envInputs?: readonly string[];
+  readonly cpuWeight?: number;
+  readonly memoryMiB?: number;
 }
 
 /** Global action scheduler settings. Memory estimates are soft reservations, not RSS limits. */
@@ -151,12 +195,15 @@ export interface ProjectSettings {
   cpuFeatures?: boolean;
   /** Override cross-compilation CPU defaults; native detection is unaffected. */
   crossCpuFeatures?: CpuFeatureOverrides;
+  /** Native tool settings; generators are built for the machine executing Clank. */
+  host?: Pick<ProjectSettings, 'toolchain' | 'toolchainDir' | 'profile' | 'lto' | 'cpuFeatures' |
+    'defines' | 'includeDirs' | 'commonFlags' | 'cFlags' | 'cxxFlags' | 'linkFlags' | 'libraries'>;
   jobs?: number;
   scheduler?: SchedulerOptions;
   cache?: false | IncrementalCacheOptions;
   explain?: boolean;
   defines?: Definitions;
-  includeDirs?: readonly string[];
+  includeDirs?: readonly FileInput[];
   commonFlags?: readonly string[];
   cFlags?: readonly string[];
   cxxFlags?: readonly string[];
@@ -213,6 +260,7 @@ export interface BuildResult {
   readonly arch: Architecture;
   readonly buildDir: string;
   readonly runtimeBinDir?: string;
+  readonly hostTools?: Readonly<Record<string, string>>;
   readonly scheduler?: import('./scheduler/scheduler.ts').SchedulerReport;
   readonly incremental?: IncrementalReport;
   readonly workers?: import('./scheduler/worker-pool.ts').WorkerPoolReport;

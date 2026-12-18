@@ -10,6 +10,9 @@ Ninja or XMake in the build pipeline.
 - `main-builder.ts` — incremental compiler, target DAG and linker.
 - `src/types.ts` — typed public configuration API.
 - `src/toolchains.ts` — compiler and linker discovery.
+- `src/configure.ts` — cached compiler probes and configuration headers.
+- `src/generators.ts` — generator commands and depfile tracking in the compilation graph.
+- `llvm_tblgen.build.ts` — LLVM 19.1.7 Support/TableGen build and warm-build validation.
 - `cpu_arch.ts` — query CPU feature booleans from a build script; also exported by `index.ts`.
 - `cpu_features.build.ts` — bootstrap native detectors with CPU injection disabled.
 - `cli.ts` — reusable CLI flags (Bun or Node 22.16+ with type stripping).
@@ -175,3 +178,10 @@ scripts. Run `npm run build:cpu-features:native` after checking out the sources;
 NPM packages include the detectors. Cross builds use configurable x86/ARM
 profiles; customize them with `crossCpuFeatures` globally or per destination and
 query them with `getCrossCpuFeatures(...)`. See [CPU feature API and catalog](README.cpu_features.md).
+
+### Configuration and generators
+
+Use `addConfigureHeader(...)` for compiler checks and generated configuration
+headers, `addHostExecutable(...)` for native build tools, and `addGenerator(...)`
+for code generation inside the compilation DAG. `buildPath(...)` makes generated
+paths configuration-local, including cross builds. See [the complete API and LLVM example](README.configuration.md).

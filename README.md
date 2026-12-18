@@ -88,6 +88,51 @@ build.addExecutable('app', {
 
 Tasks can depend on other tasks, cache their input hashes, and must produce declared outputs. An output-less task runs on every build. Each task may invoke a subprocess safely through `context.run(argv)`. Rebuild triggers source/header dependency invalidation automatically.
 
+### Configuration, native tools and code generation
+
+Clank can probe the selected compiler, render configuration headers, build native
+helper executables and run generators as dependencies of C/C++ compilation.
+Generated paths use `buildPath(...)` and are isolated per build configuration and
+cross destination. Compiler checks compile/link without running destination code;
+positive and negative results are cached with discovered header dependencies.
+
+```ts
+import ProjectBuilder, { buildPath } from './build/index.ts';
+const build = new ProjectBuilder({ includeDirs: [buildPath('include')] });
+build.addConfigureHeader({
+  name: 'configure', output: buildPath('include/config.h'),
+  configure: async checks => ({
+    HAVE_STDINT_H: await checks.hasHeader('stdint.h'),
+    SIZEOF_VOID_P: await checks.sizeofType('void *'),
+  }),
+});
+build.addHostExecutable('generator', { sources: ['tools/generator.cpp'] });
+build.addGenerator({
+  name: 'generate', tool: { target: 'generator' },
+  inputs: ['schema.txt'], outputs: [buildPath('generated/schema.cpp')],
+  args: context => [context.inputs[0], context.outputs[0]],
+});
+build.addExecutable('app', {
+  sources: ['src/main.cpp', buildPath('generated/schema.cpp')],
+  tasks: ['configure', 'generate'],
+});
+```
+
+A native-tool phase builds the generators for the machine running Clank. Then
+generation actions and destination compilation share the file dependency graph
+and Worker pool. Generator depfiles track additional discovered inputs. A warm
+build runs no generator/compiler commands; changed outputs invalidate consumers.
+
+A real LLVM 19.1.7 project is included:
+
+```sh
+npm run build:llvm-tblgen -- --source /path/to/llvm-19.1.7.src --warm-check
+```
+
+It builds LLVM Support, the TableGen libraries, `llvm-min-tblgen` and `llvm-tblgen`,
+generates LLVM tables and compiles a C++ consumer. It invokes Clank and the native
+compiler directly. See [configuration/generator API and LLVM validation](build/README.configuration.md).
+
 ### CPU feature macros and build-script API
 
 Native C/C++ builds automatically receive global `CLANK_CPU_*` feature macros.

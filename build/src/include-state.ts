@@ -15,9 +15,12 @@ export class IncludeState {
   private readonly excluded: ReadonlySet<string>;
   private readonly persisted: Record<string, DirectoryDigest>;
   private readonly trustMetadata: boolean;
+  private readonly ignoredPrefixes: ReadonlyMap<string, readonly string[]>;
   changed = false;
-  constructor(excluded: ReadonlySet<string>, persisted: Record<string, DirectoryDigest> = {}, trustMetadata = true) {
+  constructor(excluded: ReadonlySet<string>, persisted: Record<string, DirectoryDigest> = {}, trustMetadata = true,
+    ignoredPrefixes: ReadonlyMap<string, readonly string[]> = new Map()) {
     this.excluded = excluded; this.persisted = persisted; this.trustMetadata = trustMetadata;
+    this.ignoredPrefixes = ignoredPrefixes;
   }
   private async tree(directory: string, ancestors: ReadonlySet<string>): Promise<string> {
     if (this.excluded.has(directory)) return '';
@@ -45,6 +48,7 @@ export class IncludeState {
         this.changed = true;
       }
       const visible = entries.filter(entry => !this.excluded.has(join(directory, entry.name)) &&
+        !this.ignoredPrefixes.get(directory)?.some(prefix => entry.name.startsWith(prefix)) &&
         !['.git', '.hg', '.svn', 'node_modules', '.clank-cache'].includes(entry.name));
       const items = await Promise.all(visible.map(async entry => {
         const path = join(directory, entry.name);
