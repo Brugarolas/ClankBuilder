@@ -7,8 +7,7 @@ Based on the four original files (`main-builder.ts`, `arch.ts`, `extended.ts`, a
 ## Configure your own C/C++ project
 
 ```ts
-import ProjectBuilder, { sourceTree } from './main-builder';
-import { runBuildCli } from './cli';
+import ProjectBuilder, { sourceTree, runBuildCli } from './index.ts';
 
 const build = new ProjectBuilder({
   rootDir: process.cwd(),
@@ -37,6 +36,10 @@ runBuildCli(build, 'game').catch(error => {
 ```
 
 TypeScript is the actual project configuration language. You can conditionally add targets/flags, read environment variables, generate C files, perform filesystem operations, or import your own helper modules.
+
+`build/index.ts` is the library entry point. It re-exports Clank's functions,
+classes, constants and types. `ProjectBuilder` is available as both the default
+export and a named export.
 
 ### Automatic platform macros
 

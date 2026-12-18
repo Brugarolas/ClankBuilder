@@ -6,6 +6,7 @@ Ninja or XMake in the build pipeline.
 
 ## Files
 
+- `index.ts` — library entry point, re-exporting Clank's functions, classes, constants and types.
 - `main-builder.ts` — incremental compiler, target DAG and linker.
 - `src/types.ts` — typed public configuration API.
 - `src/toolchains.ts` — compiler and linker discovery.
@@ -16,6 +17,14 @@ Ninja or XMake in the build pipeline.
 To embed Clank in another project, copy these files into `builder/`, then
 write a project-specific entry point, e.g. `builder/zstd.build.ts`. The
 separately provided Fire Zstd package contains a complete example.
+
+Import the API from `index.ts` in project definitions:
+
+```typescript
+import ProjectBuilder, { sourceTree, runBuildCli, type ProjectSettings } from './index.ts';
+```
+
+`ProjectBuilder` is also available as a named export.
 
 ## New in this version
 

@@ -2,7 +2,7 @@
  * FireZstd: cross-compile vendored Zstandard using programmatic Clank targets.
  *
  * Layout:
- *   FireZstd/builder/{firezstd.build.ts,main-builder.ts,cli.ts,src/*}
+ *   FireZstd/builder/{firezstd.build.ts,index.ts,main-builder.ts,arch.ts,extended.ts,cli.ts,src/*}
  *   FireZstd/lib/{common,compress,decompress,dictBuilder,zstd.h,...}
  *
  * Run: bun run builder/firezstd.build.ts --release
@@ -13,8 +13,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ProjectBuilder, { sourceTree } from './main-builder.ts';
-import { parseCli, runBuildCli } from './cli.ts';
+import ProjectBuilder, { sourceTree, parseCli, runBuildCli } from './index.ts';
 
 const ZSTD_TARGETS = [
   'x86_64-windows-gnu',

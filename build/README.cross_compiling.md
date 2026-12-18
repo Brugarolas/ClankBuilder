@@ -3,7 +3,7 @@
 Clank's build plans are written in TypeScript. Install [Zig](https://ziglang.org/download/) and put `zig` on `PATH`. **No target/OS/architecture CLI flag is used.** Register each platform directly in the project script with `builder.addCrossTarget(triple)`.
 
 ```ts
-import ProjectBuilder from './main-builder.ts';
+import ProjectBuilder from './index.ts';
 
 const builder = new ProjectBuilder({
   rootDir: process.cwd(),

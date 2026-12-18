@@ -1,6 +1,5 @@
 /** Example reusable project definition. Edit the paths for your project. */
-import ProjectBuilder, { sourceTree } from './main-builder.ts';
-import { runBuildCli } from './cli.ts';
+import ProjectBuilder, { sourceTree, runBuildCli } from './index.ts';
 
 const builder = new ProjectBuilder({
   rootDir: process.cwd(),

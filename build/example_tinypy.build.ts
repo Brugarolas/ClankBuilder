@@ -9,9 +9,7 @@
  *
  * All C sources are compiled directly; CMake and shell scripts are not used.
  */
-import ProjectBuilder, { sourceTree } from './main-builder.ts';
-import { parseCli, runBuildCli } from './cli.ts';
-import { detectToolchain } from './src/toolchains.ts';
+import ProjectBuilder, { sourceTree, parseCli, runBuildCli, detectToolchain } from './index.ts';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 
