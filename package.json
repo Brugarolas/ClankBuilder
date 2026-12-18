@@ -2,20 +2,48 @@
   "name": "clank-builder",
   "version": "0.1.0",
   "description": "A tiny custom builder make in TypeScript because I hate dealing with old CMake setups",
-  "main": "build/example_tinypy.build.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist/index.js", "dist/index.d.ts", "README.md", "LICENSE"],
+  "sideEffects": false,
+  "engines": {
+    "bun": ">=1.2.4",
+    "node": ">=22.16.0"
+  },
   "scripts": {
     "build:node": "node build/example_tinypy.build.ts",
     "build:bun": "bun build/example_tinypy.build.ts",
     "doctor": "bun run build/example_tinypy.build.ts --doctor",
     "typecheck": "tsc --noEmit",
-    "test": "tsc && node --test build/tests/*.test.js"
+    "test": "node --experimental-strip-types --test build/tests/*.test.ts",
+    "test:npm": "bun test scripts/upload_npm.test.ts",
+    "upload:login": "npm login",
+    "upload:npm": "bun run scripts/upload_npm.ts",
+    "upload:npm:build_only": "bun run scripts/upload_npm.ts --build-only",
+    "upload:npm:dry_run": "bun run scripts/upload_npm.ts --dry-run"
   },
-  "dependencies": {
-    "ts-node": "^10.9.2",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/bun": "1.2.4",
+    "dts-bundle-generator": "^10.0.0",
     "typescript": "^7.0.2"
   },
   "type": "module",
   "keywords": [ "build-system","custom-builder", "project-builder" ],
   "author": "Andrés Brugarolas",
-  "license": "ISC"
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Brugarolas/ClankBuilder.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

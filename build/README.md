@@ -26,6 +26,11 @@ import ProjectBuilder, { sourceTree, runBuildCli, type ProjectSettings } from '.
 
 `ProjectBuilder` is also available as a named export.
 
+To build the NPM package, run `npm run upload:npm -- --build-only` from the
+repository root. Use `--dry-run` to preview publication, or omit both options
+to publish. The package contains a bundled ESM `index.js`, a single `index.d.ts`,
+its manifest, README and ISC license. See [publishing instructions](../README.md#publishing-to-npm).
+
 ## New in this version
 
 ### Automatic platform macros

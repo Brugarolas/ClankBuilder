@@ -7,7 +7,7 @@ Based on the four original files (`main-builder.ts`, `arch.ts`, `extended.ts`, a
 ## Configure your own C/C++ project
 
 ```ts
-import ProjectBuilder, { sourceTree, runBuildCli } from './index.ts';
+import ProjectBuilder, { sourceTree, runBuildCli } from 'clank-builder';
 
 const build = new ProjectBuilder({
   rootDir: process.cwd(),
@@ -40,6 +40,9 @@ TypeScript is the actual project configuration language. You can conditionally a
 `build/index.ts` is the library entry point. It re-exports Clank's functions,
 classes, constants and types. `ProjectBuilder` is available as both the default
 export and a named export.
+
+Install the published library with `bun add clank-builder` or `npm install clank-builder`.
+When embedding the sources directly, import from `./index.ts` as the example scripts do.
 
 ### Automatic platform macros
 
@@ -155,6 +158,40 @@ optimized executable after the pipeline succeeds.
 
 Compiler details: [Clang PGO](https://clang.llvm.org/docs/UsersManual.html#profile-guided-optimization)
 and [GCC instrumentation](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html).
+
+## Publishing to NPM
+
+Install development dependencies with `bun install`, then run:
+
+```sh
+npm run upload:npm -- --build-only # Generate the package in dist/
+npm run upload:npm -- --dry-run    # Preview the package without publishing
+npm run upload:npm                # Build and publish with Bun
+```
+
+Run `npm run typecheck` and `npm run test:npm` to verify the script, the packed
+library, TypeScript declarations and consumer tree shaking. Preview mode uses
+`bun pm pack --dry-run`, which does not require npm credentials.
+
+The script uses [Bun's bundler](https://bun.sh/docs/bundler) to transpile and combine
+the library into one ESM `index.js`, with tree shaking and syntax optimization.
+It preserves every public API export. [dts-bundle-generator](https://github.com/timocov/dts-bundle-generator)
+combines the TypeScript declarations into `index.d.ts`. The prepared `dist/`
+package contains those two files, `package.json`, `README.md` and `LICENSE`.
+Development scripts, tests and build-tool dependencies are excluded. Node.js
+types remain a dependency because they appear in the public declarations.
+
+The package name and version come from the root `package.json`; update the version
+before each release. Authenticate with `npm login` or set `NPM_CONFIG_TOKEN` for
+Bun. [Publishing options](https://bun.sh/docs/pm/cli/publish) can be passed after `--`:
+
+```sh
+npm run upload:npm -- --tag next
+npm run upload:npm -- --otp 123456
+```
+
+`bun run upload:npm` accepts the same options. The script resolves its paths
+relative to its own location, so it can also run from another working directory.
 
 ## Design/limits (explicit)
 
