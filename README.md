@@ -6,6 +6,10 @@ Based on the four original files (`main-builder.ts`, `arch.ts`, `extended.ts`, a
 
 ## Configure your own C/C++ project
 
+```bash
+npm install clank-builder
+```
+
 ```ts
 import ProjectBuilder, { sourceTree, runBuildCli } from 'clank-builder';
 
