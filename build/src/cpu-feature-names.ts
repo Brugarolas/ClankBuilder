@@ -97,3 +97,5 @@ export const CPU_FEATURE_ALIASES = {
 export type CpuFeatureMacro = `CLANK_CPU_X86_${Uppercase<typeof X86_CPU_FEATURES[number]>}` |
   `CLANK_CPU_ARM_${Uppercase<typeof ARM_CPU_FEATURES[number]>}` | keyof typeof CPU_FEATURE_ALIASES;
 export type CpuFeatureDefinitions = Readonly<Record<CpuFeatureMacro, boolean>>;
+/** Partial deployment profile; aliases and canonical macro names are accepted. */
+export type CpuFeatureOverrides = Partial<CpuFeatureDefinitions>;

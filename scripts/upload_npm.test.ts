@@ -46,7 +46,8 @@ test('packed library preserves the API and types and supports consumer tree shak
     await writeFile(join(consumer, 'package.json'), '{"type":"module"}\n');
     await writeFile(join(consumer, 'consumer.ts'), `
 import ProjectBuilder, { ProjectBuilder as Named, sourceTree, runBuildCli,
-  getCpuFeatures, hasCpuFeature, type ProjectSettings, type BuildResult, type Definitions } from 'clank-builder';
+  getCpuFeatures, getCrossCpuFeatures, hasCpuFeature, type CpuFeatureOverrides,
+  type ProjectSettings, type BuildResult, type Definitions } from 'clank-builder';
 const definitions: Definitions = { FEATURE: 1 };
 const settings: ProjectSettings = { defines: definitions };
 const builder: ProjectBuilder = new Named(settings);
@@ -57,6 +58,11 @@ const cpuFeatures = await getCpuFeatures();
 const neon: boolean = cpuFeatures.CLANK_CPU_ARM_NEON;
 const avx: boolean = await hasCpuFeature('CLANK_CPU_X86_AVX2');
 void neon; void avx;
+const crossProfile: CpuFeatureOverrides = { CLANK_CPU_X86_AVX2: false };
+const assumed: boolean = getCrossCpuFeatures('x64', crossProfile).CLANK_CPU_X86_AVX2;
+const crossSettings: ProjectSettings = { crossCpuFeatures: crossProfile };
+builder.addCrossTarget('x86_64-linux-musl', { crossCpuFeatures: crossProfile });
+void assumed; void crossSettings;
 `);
     run(['node', join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
       '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'consumer.ts'], consumer);
@@ -78,6 +84,9 @@ if (!process.versions.bun) assert.equal(cpu.source, 'helper');
 else if (process.platform !== 'win32') assert.equal(cpu.source, 'ffi');
 assert.equal(typeof library.cpuFeatureDefinitions(cpu).CLANK_CPU_ARM_NEON, 'boolean');
 assert.equal(await library.hasCpuFeature('CLANK_CPU_X86_AVX2'), (await library.getCpuFeatures()).CLANK_CPU_X86_AVX2);
+assert.equal(library.getCrossCpuFeatures('x64').CLANK_CPU_X86_AVX2, true);
+assert.equal(library.getCrossCpuFeatures('x64', { CLANK_CPU_X86_SSE42: false }).CLANK_CPU_X86_SSE4_2, false);
+assert.equal(library.getCrossCpuFeatures('arm64').CLANK_CPU_ARM_NEON, true);
 
 const pool = new library.WorkerPool(2);
 try {

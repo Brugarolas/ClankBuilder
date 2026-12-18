@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import ProjectBuilder, { ARM_CPU_FEATURES, X86_CPU_FEATURES, CPU_FEATURE_ALIASES, cpuFeatureDefinitions,
-  cpuFeaturesForTarget, cpuFeaturesHeader, getHostCpuFeatures, normalizeArchitecture, parseCpuFeatures, parseCli, detectToolchain } from '../index.ts';
+  cpuFeaturesForTarget, cpuFeaturesHeader, getCrossCpuFeatures, getHostCpuFeatures, normalizeArchitecture, parseCpuFeatures, parseCli, detectToolchain } from '../index.ts';
 import { createTest } from './test-runner.ts';
 import getCpuFeatures, { hasCpuFeature } from '../cpu_arch.ts';
 const test = createTest(process.versions.bun ? require('bun:test') : await import('node:test'));
@@ -45,10 +45,10 @@ test('aliases distinguish SSE versions, FMA variants and foreign CPU families', 
   assert.match(header, /#ifndef CLANK_CPU_ARM_NEON/);
 });
 
-test('foreign destinations never inherit the host CPU and CLI switches override each other', async () => {
+test('foreign destinations use assumed profiles and CLI switches override each other', async () => {
   const target = { architecture: normalizeArchitecture(process.arch), platform: process.platform };
-  assert.ok(Object.values(await cpuFeaturesForTarget({ ...target, cross: true })).every(value => !value));
-  assert.ok(Object.values(await cpuFeaturesForTarget({ ...target, platform: process.platform === 'linux' ? 'darwin' : 'linux' })).every(value => !value));
+  assert.deepEqual(await cpuFeaturesForTarget({ ...target, cross: true }), getCrossCpuFeatures(target.architecture));
+  assert.deepEqual(await cpuFeaturesForTarget({ ...target, platform: process.platform === 'linux' ? 'darwin' : 'linux' }), getCrossCpuFeatures(target.architecture));
   const options = parseCli(['--no-cpu-features', '--cpu-features']);
   assert.notEqual(options, 'help');
   if (options !== 'help') assert.equal(options.cpuFeatures, true);

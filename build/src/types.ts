@@ -1,4 +1,5 @@
 import type { Architecture } from '../arch.ts';
+import type { CpuFeatureOverrides } from './cpu-feature-names.ts';
 
 export type Profile = 'debug' | 'release' | 'relwithdebinfo';
 export type LtoMode = false | 'thin' | 'full';
@@ -146,8 +147,10 @@ export interface ProjectSettings {
   /** Average static value-profile counters per site for Clang PGO generation (default: 256). */
   pgoValueCountersPerSite?: number;
   pgoTraining?: PgoTraining;
-  /** Inject global host CPU feature macros (default: true). Foreign targets use false. */
+  /** Inject global CPU feature macros (default: true). Cross builds use assumed profiles. */
   cpuFeatures?: boolean;
+  /** Override cross-compilation CPU defaults; native detection is unaffected. */
+  crossCpuFeatures?: CpuFeatureOverrides;
   jobs?: number;
   scheduler?: SchedulerOptions;
   cache?: false | IncrementalCacheOptions;
@@ -176,6 +179,7 @@ export interface BuildOverrides {
   readonly pgoValueCountersPerSite?: number;
   readonly pgoTraining?: PgoTraining;
   readonly cpuFeatures?: boolean;
+  readonly crossCpuFeatures?: CpuFeatureOverrides;
   readonly jobs?: number;
   readonly scheduler?: SchedulerOptions;
   readonly cache?: false | IncrementalCacheOptions;
@@ -194,6 +198,8 @@ export type CrossTargetOverride = Partial<Pick<Target,
 
 /** A registered Zig target; no CLI argument is required to activate it. */
 export interface CrossTargetOptions {
+  /** Destination-specific CPU profile, applied after project/build overrides. */
+  readonly crossCpuFeatures?: CpuFeatureOverrides;
   readonly targets?: Readonly<Record<string, CrossTargetOverride>>;
 }
 

@@ -123,11 +123,30 @@ User `defines` can override individual CPU macros. This detection describes
 available CPU/OS capabilities; it does not add compiler ISA flags such as
 `-mavx2` or `-march=native`.
 
-Cross-target matrices and foreign OS/architectures receive all-false feature
-macros: the destination's CPU cannot be detected from the build host. Set
-explicit target `defines` for a known deployment CPU. Unsupported native host
-platforms also use conservative all-false values. Missing/broken native assets
-on supported hosts report an error instead of guessing.
+Cross builds use editable deployment profiles instead of detecting the build
+host. x86_64 assumes AES, all SSE variants, AVX, AVX2, BMI/BMI2 and FMA3;
+VAES and every AVX512 subset are false. ARM/ARM64 assumes AES and NEON;
+SVE/SVE2 and SME/SME2 are false. All other unspecified features are false.
+
+```ts
+const build = new ProjectBuilder({
+  crossCpuFeatures: { // shared overrides for older deployment CPUs
+    CLANK_CPU_X86_AVX: false,
+    CLANK_CPU_X86_AVX2: false,
+    CLANK_CPU_X86_FMA3: false,
+  },
+});
+build.addCrossTarget('x86_64-linux-musl', {
+  crossCpuFeatures: { CLANK_CPU_X86_SSE42: false },
+});
+```
+
+Precedence is built-in profile, project settings, `build({ crossCpuFeatures })`,
+then destination settings. Aliases such as `SSE42`/`SSE4_2` and `BMI`/`BMI1` stay
+synchronized. `getCrossCpuFeatures('x64', overrides)` exposes the same assumed
+profile to build scripts through `cpu_arch.ts` and `index.ts`. Native CPU detection
+is unaffected by cross overrides. Unsupported native hosts use all-false values;
+missing/broken native assets on supported hosts report an error.
 
 For a source checkout, bootstrap your local detector with
 `npm run build:cpu-features:native` (also run by `npm test`). To build all packaged

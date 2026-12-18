@@ -854,7 +854,8 @@ export default class ProjectBuilder {
     const cpuHeader = (options.cpuFeatures ?? this.settings.cpuFeatures ?? true) ? join(dir, 'clank-cpu-features.h') : undefined;
     if (cpuHeader) {
       const definitions = await cpuFeaturesForTarget({ architecture: tc.hostArch,
-        platform: tc.targetPlatform ?? process.platform, cross: !!crossTarget });
+        platform: tc.targetPlatform ?? process.platform, cross: !!crossTarget },
+        this.settings.crossCpuFeatures ?? {}, options.crossCpuFeatures ?? {}, crossOptions?.crossCpuFeatures ?? {});
       if (!options.dryRun) await writeIfChanged(cpuHeader, cpuFeaturesHeader(definitions));
     }
     const cachePath = join(dir, 'cache.json');

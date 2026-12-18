@@ -43,6 +43,28 @@ builder.addCrossTarget('aarch64-macos', {
 
 `defines` are merged and flags/libraries are appended; `sources`, `pic` and `threads` replace the original target values. The `--target NAME` CLI option still selects a C/C++ *project target* (not a CPU or operating system), and will build it for **all** registered platforms. `--compiler`, `--release`, `--jobs`, `--dry-run`, `--clean` and `--doctor` retain their ordinary meanings. `--cross-target` is not a CLI option. `--run` is rejected for build matrices to avoid mistakenly executing a foreign binary. The output compiler always uses Zig for registered cross targets.
 
+## CPU feature assumptions
+
+CPU macros also work for cross targets. x86_64 defaults to AES, all SSE variants,
+AVX, AVX2, BMI/BMI2 and FMA3, with VAES and AVX512 disabled. ARM defaults to AES
+and NEON, with SVE/SVE2/SME/SME2 disabled. Remaining features default to false.
+Adjust the deployment profile for older CPUs:
+
+```ts
+const builder = new ProjectBuilder({
+  crossCpuFeatures: { CLANK_CPU_X86_AVX2: false, CLANK_CPU_X86_FMA3: false },
+});
+builder.addCrossTarget('x86_64-linux-musl', {
+  crossCpuFeatures: { CLANK_CPU_X86_SSE42: false },
+});
+```
+
+Settings apply in order: defaults, project, `build({ crossCpuFeatures })`, then
+per-destination overrides. Aliases stay synchronized. Use
+`getCrossCpuFeatures('x64', overrides)` from `cpu_arch.ts` or `index.ts` to query an
+assumed profile without loading the host detector. Native builds retain actual
+CPU detection. See [CPU feature profiles](README.cpu_features.md#editable-cross-compilation-profiles).
+
 ## FireZstd
 
 Place the **contents** of [`meta/zstd/lib`](https://github.com/meta/zstd/tree/dev/lib) under `FireZstd/lib/`, and copy `firezstd.build.ts` alongside the Clank Builder sources in `FireZstd/builder/`. The `ZSTD_TARGETS` constant controls exactly which platforms are built. Edit it to add or remove destinations, then run:

@@ -15,7 +15,7 @@ can override individual features before the header is read.
 ## Build-script API
 
 ```ts
-import getCpuFeatures, { hasCpuFeature, getHostCpuFeatures } from './cpu_arch.ts';
+import getCpuFeatures, { hasCpuFeature, getHostCpuFeatures, getCrossCpuFeatures } from './cpu_arch.ts';
 // These named functions are also exported by index.ts and clank-builder on NPM.
 const features = await getCpuFeatures();
 if (features.CLANK_CPU_ARM_NEON) { /* configure a native ARM implementation */ }
@@ -23,14 +23,61 @@ if (await hasCpuFeature('CLANK_CPU_X86_AVX2')) { /* configure an x86 implementat
 const host = await getHostCpuFeatures();
 console.log(host.architecture, host.platform, host.source); // source: ffi or helper
 console.log(host.features); // raw cpu_features names and booleans
+const deployment = getCrossCpuFeatures('x64', { CLANK_CPU_X86_AVX2: false });
+console.log(deployment.CLANK_CPU_X86_AVX2); // false, without loading the host detector
 ```
 
-This API describes the CPU/OS capabilities of the process executing the script,
-including under emulation. It does not describe the runtime CPU of a foreign
-target. Automatic macros for cross-target matrices or a different OS/architecture
-are all false. For a known deployment CPU, supply target `defines` explicitly.
-Unsupported native hosts also receive all-false values. On supported hosts,
-missing/invalid native assets are an actionable error, not a feature guess.
+`getCpuFeatures()` and `getHostCpuFeatures()` describe the CPU/OS capabilities
+of the process executing the script, including under emulation. Cross builds use
+the deployment assumptions below, and `getCrossCpuFeatures()` queries those
+assumptions without loading a native detector. Unsupported native hosts still
+receive all-false macros; missing/invalid native assets on supported hosts are an
+error. Cross profiles never affect native detection.
+
+## Editable cross-compilation profiles
+
+| Destination architecture | True by default | False by default |
+| --- | --- | --- |
+| x86_64 (`x64`) | AES, SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, SSE4A, AVX, AVX2, BMI1, BMI2, FMA3 | VAES, every AVX512 subset, FMA4 and all other unspecified features |
+| ARM64 (`arm64`) / ARM32 (`arm`) | AES, NEON/ASIMD | SVE, SVE2, SME, SME2, their subfeatures and all other unspecified features |
+| Other architectures | None | All features |
+
+These are deployment assumptions. They are used for every registered cross
+triple, including one matching the host, and for foreign native-style toolchains.
+The exported `DEFAULT_CROSS_CPU_FEATURES` lists the built-in assumptions.
+
+```ts
+import ProjectBuilder, { getCrossCpuFeatures, type CpuFeatureOverrides } from './index.ts';
+const legacy: CpuFeatureOverrides = {
+  CLANK_CPU_X86_AVX: false,
+  CLANK_CPU_X86_AVX2: false,
+  CLANK_CPU_X86_FMA3: false,
+};
+const build = new ProjectBuilder({ crossCpuFeatures: legacy });
+build.addCrossTarget('x86_64-linux-musl', {
+  crossCpuFeatures: { CLANK_CPU_X86_SSE42: false },
+});
+// Optional per-invocation overrides:
+await build.build({ crossCpuFeatures: { CLANK_CPU_X86_AES: false } });
+// Query exactly the same profile layers in the build script:
+const profile = getCrossCpuFeatures('x64', legacy, { CLANK_CPU_X86_SSE42: false });
+```
+
+Layers are applied in this order: built-in defaults, project settings,
+`build()` overrides, destination `addCrossTarget()` settings. Only specified
+features change. Independent feature flags are not enabled/disabled implicitly;
+for an older CPU without AVX, override AVX, AVX2 and FMA3 as shown above.
+
+Canonical names and aliases are interchangeable in configuration: overriding
+`SSE42` also changes `SSE4_2`, `BMI` changes `BMI1`, `NEON` changes `ASIMD`, and so
+on. Contradictory aliases within one layer, unknown names and non-boolean values
+are rejected. Overrides for another CPU family are ignored, so one project can
+configure x86 and ARM together. CPU families outside x86 and ARM remain all false.
+
+The generated header remains an incremental input. Changing a destination's
+profile invalidates only the affected destination, and a warm build starts no
+Workers. `cpuFeatures: false` disables both native and assumed profile injection.
+Existing explicit `defines` can still override individual generated macros.
 
 The macros do not enable compiler intrinsics or change the ISA target. Specify
 compiler flags or function target attributes where your implementation needs them.

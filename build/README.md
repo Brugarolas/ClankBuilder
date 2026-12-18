@@ -172,4 +172,6 @@ CPU feature macros are injected globally into C/C++ by default, as 1/0 booleans.
 Use `cpuFeatures: false`, `setCPUFeatures(false)` or `--no-cpu-features` to disable
 them. `cpu_arch.ts` exposes `getCpuFeatures()` and `hasCpuFeature(...)` for project
 scripts. Run `npm run build:cpu-features:native` after checking out the sources;
-NPM packages include the detectors. See [CPU feature API and catalog](README.cpu_features.md).
+NPM packages include the detectors. Cross builds use configurable x86/ARM
+profiles; customize them with `crossCpuFeatures` globally or per destination and
+query them with `getCrossCpuFeatures(...)`. See [CPU feature API and catalog](README.cpu_features.md).

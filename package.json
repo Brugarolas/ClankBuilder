@@ -1,6 +1,6 @@
 {
   "name": "clank-builder",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A tiny custom builder make in TypeScript because I hate dealing with old CMake setups",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

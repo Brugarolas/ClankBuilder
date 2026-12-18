@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeArchitecture, type Architecture } from '../arch.ts';
-import { ARM_CPU_FEATURES, X86_CPU_FEATURES, CPU_FEATURE_ALIASES, type CpuFeatureDefinitions } from './cpu-feature-names.ts';
+import { ARM_CPU_FEATURES, X86_CPU_FEATURES, CPU_FEATURE_ALIASES, type CpuFeatureDefinitions, type CpuFeatureOverrides } from './cpu-feature-names.ts';
 export * from './cpu-feature-names.ts';
 
 export interface CpuFeatures {
@@ -108,15 +108,65 @@ export function cpuFeatureDefinitions(info?: Pick<CpuFeatures, 'architecture' | 
   return Object.freeze(result) as CpuFeatureDefinitions;
 }
 
-/** Foreign destinations have no known runtime CPU. Never leak host ISA flags. */
+/** Assumed deployment profiles, independent of the build host's actual CPU. */
+export const DEFAULT_CROSS_CPU_FEATURES = {
+  x64: {
+    CLANK_CPU_X86_AES: true,
+    CLANK_CPU_X86_SSE: true,
+    CLANK_CPU_X86_SSE2: true,
+    CLANK_CPU_X86_SSE3: true,
+    CLANK_CPU_X86_SSSE3: true,
+    CLANK_CPU_X86_SSE4_1: true,
+    CLANK_CPU_X86_SSE4_2: true,
+    CLANK_CPU_X86_SSE4A: true,
+    CLANK_CPU_X86_AVX: true,
+    CLANK_CPU_X86_AVX2: true,
+    CLANK_CPU_X86_BMI1: true,
+    CLANK_CPU_X86_BMI2: true,
+    CLANK_CPU_X86_FMA3: true,
+  },
+  arm64: { CLANK_CPU_ARM_AES: true, CLANK_CPU_ARM_NEON: true },
+  arm: { CLANK_CPU_ARM_AES: true, CLANK_CPU_ARM_NEON: true },
+} as const satisfies Partial<Record<Architecture, CpuFeatureOverrides>>;
+
+/** Query assumed cross capabilities. Later override layers take precedence. */
+export function getCrossCpuFeatures(architecture: Architecture, ...overrides: readonly CpuFeatureOverrides[]): CpuFeatureDefinitions {
+  const result: Record<string, boolean> = { ...cpuFeatureDefinitions() };
+  const profile: CpuFeatureOverrides = Object.hasOwn(DEFAULT_CROSS_CPU_FEATURES, architecture)
+    ? DEFAULT_CROSS_CPU_FEATURES[architecture as keyof typeof DEFAULT_CROSS_CPU_FEATURES] : {};
+  const prefix = architecture === 'x64' || architecture === 'x86' ? 'CLANK_CPU_X86_' :
+    architecture === 'arm64' || architecture === 'arm' ? 'CLANK_CPU_ARM_' : undefined;
+  for (const layer of [profile, ...overrides]) {
+    const canonical = new Map<string, { name: string; enabled: boolean }>();
+    for (const [name, enabled] of Object.entries(layer)) {
+      if (!Object.hasOwn(result, name)) throw new Error(`Unknown cross CPU feature: ${name}`);
+      if (enabled === undefined) continue;
+      if (typeof enabled !== 'boolean') throw new Error(`Cross CPU feature ${name} must be a boolean`);
+      const alias = CPU_FEATURE_ALIASES[name as keyof typeof CPU_FEATURE_ALIASES];
+      const key = alias ? `CLANK_CPU_${name.includes('_X86_') ? 'X86' : 'ARM'}_${alias.toUpperCase()}` : name;
+      const previous = canonical.get(key);
+      if (previous && previous.enabled !== enabled) {
+        throw new Error(`Conflicting cross CPU features: ${previous.name} and ${name}`);
+      }
+      canonical.set(key, { name, enabled });
+    }
+    for (const [name, { enabled }] of canonical) if (prefix && name.startsWith(prefix)) result[name] = enabled;
+  }
+  for (const [alias, name] of Object.entries(CPU_FEATURE_ALIASES)) {
+    result[alias] = result[`CLANK_CPU_${alias.includes('_X86_') ? 'X86' : 'ARM'}_${name.toUpperCase()}`] ?? false;
+  }
+  return Object.freeze(result) as CpuFeatureDefinitions;
+}
+
+/** Foreign destinations use a configurable assumed profile, never host ISA flags. */
 export async function cpuFeaturesForTarget(target: {
   architecture: Architecture; platform: NodeJS.Platform; cross?: boolean;
-}): Promise<CpuFeatureDefinitions> {
+}, ...crossOverrides: readonly CpuFeatureOverrides[]): Promise<CpuFeatureDefinitions> {
   if (target.cross || target.platform !== process.platform ||
-    target.architecture !== normalizeArchitecture(process.arch) ||
-    !['x64', 'arm64'].includes(process.arch) || !['linux', 'darwin', 'win32'].includes(process.platform)) {
-    return cpuFeatureDefinitions();
+    target.architecture !== normalizeArchitecture(process.arch)) {
+    return getCrossCpuFeatures(target.architecture, ...crossOverrides);
   }
+  if (!['x64', 'arm64'].includes(process.arch) || !['linux', 'darwin', 'win32'].includes(process.platform)) return cpuFeatureDefinitions();
   return cpuFeatureDefinitions(await getHostCpuFeatures());
 }
 
