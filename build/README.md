@@ -10,6 +10,8 @@ Ninja or XMake in the build pipeline.
 - `main-builder.ts` — incremental compiler, target DAG and linker.
 - `src/types.ts` — typed public configuration API.
 - `src/toolchains.ts` — compiler and linker discovery.
+- `cpu_arch.ts` — query CPU feature booleans from a build script; also exported by `index.ts`.
+- `cpu_features.build.ts` — bootstrap native detectors with CPU injection disabled.
 - `cli.ts` — reusable CLI flags (Bun or Node 22.16+ with type stripping).
 - `tests/*.test.ts` — offline integration tests.
 - `build-project.ts` — generic example project definition.
@@ -163,3 +165,11 @@ DLL does not need an extra Zstd DLL. An ELF `.so` produced from a PIC `.a`
 likewise has no `libzstd.so` dependency. This does **not** statically link
 all system libraries or the CRT; that is an independent ABI/redistribution
 choice.
+
+### CPU capabilities
+
+CPU feature macros are injected globally into C/C++ by default, as 1/0 booleans.
+Use `cpuFeatures: false`, `setCPUFeatures(false)` or `--no-cpu-features` to disable
+them. `cpu_arch.ts` exposes `getCpuFeatures()` and `hasCpuFeature(...)` for project
+scripts. Run `npm run build:cpu-features:native` after checking out the sources;
+NPM packages include the detectors. See [CPU feature API and catalog](README.cpu_features.md).

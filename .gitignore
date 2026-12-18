@@ -18,3 +18,6 @@ pnpm-lock.yaml
 pnpm-workspace.yaml
 node_modules
 bun.lock
+
+/native/
+/build-cpu-features/

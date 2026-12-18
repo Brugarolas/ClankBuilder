@@ -16,3 +16,4 @@ export * from './src/scheduler/jobserver.ts';
 export * from './src/scheduler/resources.ts';
 export * from './src/scheduler/scheduler.ts';
 export * from './src/scheduler/worker-pool.ts';
+export * from './cpu_arch.ts';

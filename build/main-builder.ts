@@ -9,6 +9,7 @@ import { detectToolchain, defaultJobs, parseZigTarget } from './src/toolchains.t
 import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, validFile, type FileDigest } from './src/depfile.ts';
 import { ArtifactCache } from './src/artifact-cache.ts';
 import { acquireBuildLock } from './src/build-lock.ts';
+import { cpuFeaturesForTarget, cpuFeaturesHeader } from './src/cpu-features.ts';
 import { IncludeState, parseIncludeSearch, type DirectoryDigest } from './src/include-state.ts';
 import { CommandError, displayCommand, runProcess } from './src/process.ts';
 import { discoverSources, isSubPath, validateName } from './src/sources.ts';
@@ -384,6 +385,8 @@ export default class ProjectBuilder {
   setMainExecutableFile(filePath: string): void { this.addFileToProject(filePath); }
   setUseClangCppAsDefault(_enabled: boolean): void { /* The driver is selected per source language automatically. */ }
 
+  setCPUFeatures(enabled: boolean): this { this.settings.cpuFeatures = enabled; return this; }
+
   private graph(only: readonly string[] | undefined): Target[] {
     const resolved: Target[] = [];
     const state = new Map<string, 'visiting' | 'done'>();
@@ -407,7 +410,7 @@ export default class ProjectBuilder {
     return resolved;
   }
 
-  private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = []): BuildUnit[] {
+  private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = [], cpuHeader?: string): BuildUnit[] {
     const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolve(this.root, p));
     const platform = tc.targetPlatform ?? process.platform;
     const operatingSystem = platform === 'win32' ? 'windows' : platform === 'linux' ? 'linux' : platform === 'darwin' ? 'macos' : 'other';
@@ -428,6 +431,7 @@ export default class ProjectBuilder {
         ...compileOptions(tc, profile, lto, kind, target.pic ?? target.kind === 'shared', target.threads ?? this.settings.threads ?? false),
         ...(kind === 'asm' ? [] : pgo),
         ...asDefinitions(defines, isMsvc),
+        ...(cpuHeader && kind !== 'asm' ? (isMsvc ? [`/FI${cpuHeader}`] : ['-include', cpuHeader]) : []),
         ...includePaths.map(p => isMsvc ? `/I${p}` : `-I${p}`),
         ...(this.settings.commonFlags ?? []),
         ...(kind === 'cxx' ? [...(this.settings.cxxFlags ?? []), ...(target.cxxFlags ?? [])]
@@ -847,6 +851,12 @@ export default class ProjectBuilder {
       // Otherwise a fresh Clang build rejects its own pgo-data as unowned.
       if (pgo === 'generate' && isClangDriver(tc)) await mkdir(pgoDir, { recursive: true });
     }
+    const cpuHeader = (options.cpuFeatures ?? this.settings.cpuFeatures ?? true) ? join(dir, 'clank-cpu-features.h') : undefined;
+    if (cpuHeader) {
+      const definitions = await cpuFeaturesForTarget({ architecture: tc.hostArch,
+        platform: tc.targetPlatform ?? process.platform, cross: !!crossTarget });
+      if (!options.dryRun) await writeIfChanged(cpuHeader, cpuFeaturesHeader(definitions));
+    }
     const cachePath = join(dir, 'cache.json');
     const journalPath = join(dir, 'cache.in-progress');
     const interrupted = await validFile(journalPath);
@@ -999,7 +1009,7 @@ export default class ProjectBuilder {
       for (const target of targets) {
         const sources = await discoverSources(this.root, target.sources, this.outputBase);
         if (!sources.length) throw new Error(`Target ${target.name}: no source files matched`);
-        const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, compilePgoArgs);
+        const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, compilePgoArgs, cpuHeader);
         unitsByTarget.set(target.name, units);
         targetData.set(target.name, { target, sources, objects: units.map(x => x.object), output: outputPath(dir, target, tc) });
         for (const unit of units) compilationCommands.push({ directory: this.root, file: unit.source, arguments: unit.args, output: unit.object });
@@ -1109,7 +1119,7 @@ export default class ProjectBuilder {
                   dependencies = found.length ? found : await scanHeaders(this.root, [...unit.includes, dirname(unit.source)], this.outputBase);
                 }
                 if (!(await validFile(unit.object))) throw new Error(`Compiler did not create ${unit.object}`);
-                dependencies = [...new Set([...dependencies, unit.source])];
+                dependencies = [...new Set([...dependencies, unit.source, ...(cpuHeader && kind !== 'asm' ? [cpuHeader] : [])])];
                 if (preprocessedDependencies) {
                   await hash.assertUnchanged([...preprocessedDependencies, ...toolFiles]);
                   if (JSON.stringify([...preprocessedDependencies].sort()) !== JSON.stringify([...dependencies].sort())) {
@@ -1118,7 +1128,11 @@ export default class ProjectBuilder {
                 }
                 const fingerprint = await hash.group(dependencies, [toolKey, ...profileKey, ...unit.args]);
                 hash.invalidate(unit.object); hash.invalidate(unit.depfile);
-                if (!artifactKey) searchPaths.push(...dependencies.map(path => dirname(path)));
+                // This generated header contains no includes. Its content is a
+                // dependency, but its directory also contains changing objects,
+                // caches and PGO sessions; those are not include-search roots.
+                if (!artifactKey) searchPaths.push(...dependencies.filter(path =>
+                  !cpuHeader || path !== cpuHeader).map(path => dirname(path)));
                 cache.units[unit.object] = { fingerprint, dependencies, outputFingerprint: await hash.outputs(outputs),
                   searchPaths, searchFingerprint: await includeState.fingerprint(searchPaths) };
                 if (artifactKey) await artifacts!.store(artifactKey, outputs, result.stdout, result.stderr);

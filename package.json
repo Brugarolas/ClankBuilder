@@ -11,7 +11,13 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist/index.js", "dist/index.d.ts", "README.md", "LICENSE"],
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts",
+    "README.md",
+    "LICENSE",
+    "dist/native/"
+  ],
   "sideEffects": false,
   "engines": {
     "bun": ">=1.2.4",
@@ -27,7 +33,10 @@
     "upload:login": "npm login",
     "upload:npm": "bun run scripts/upload_npm.ts",
     "upload:npm:build_only": "bun run scripts/upload_npm.ts --build-only",
-    "upload:npm:dry_run": "bun run scripts/upload_npm.ts --dry-run"
+    "upload:npm:dry_run": "bun run scripts/upload_npm.ts --dry-run",
+    "build:cpu-features": "bun run build/cpu_features.build.ts",
+    "build:cpu-features:native": "bun run build/cpu_features.build.ts --native",
+    "pretest": "node --experimental-strip-types build/cpu_features.build.ts --native"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -36,7 +45,12 @@
     "typescript": "^7.0.2"
   },
   "type": "module",
-  "keywords": [ "build-system","custom-builder", "project-builder", "cpu-features" ],
+  "keywords": [
+    "build-system",
+    "custom-builder",
+    "project-builder",
+    "cpu-features"
+  ],
   "author": "Andrés Brugarolas",
   "license": "ISC",
   "repository": {

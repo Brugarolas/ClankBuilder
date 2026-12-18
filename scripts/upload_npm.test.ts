@@ -26,13 +26,13 @@ test('packed library preserves the API and types and supports consumer tree shak
   const consumer = await mkdtemp(join(tmpdir(), 'clank npm consumer '));
   try {
     const preview = run([process.execPath, script, '--dry-run'], consumer);
-    expect(preview).toContain('Total files: 5');
+    expect(preview).toContain('Total files: 22');
     const archive = join(consumer, 'clank.tgz');
     run([process.execPath, 'pm', 'pack', '--filename', archive, '--ignore-scripts'], join(root, 'dist'));
     const library = join(consumer, 'node_modules/clank-builder');
     await mkdir(library, { recursive: true });
     run(['tar', '-xzf', archive, '--strip-components=1', '-C', library], consumer);
-    expect((await readdir(library)).sort()).toEqual(['LICENSE', 'README.md', 'index.d.ts', 'index.js', 'package.json']);
+    expect((await readdir(library)).sort()).toEqual(['LICENSE', 'README.md', 'index.d.ts', 'index.js', 'native', 'package.json']);
     const manifest = JSON.parse(await readFile(join(library, 'package.json'), 'utf8'));
     expect(manifest.scripts).toBeUndefined();
     expect(manifest.devDependencies).toBeUndefined();
@@ -46,13 +46,17 @@ test('packed library preserves the API and types and supports consumer tree shak
     await writeFile(join(consumer, 'package.json'), '{"type":"module"}\n');
     await writeFile(join(consumer, 'consumer.ts'), `
 import ProjectBuilder, { ProjectBuilder as Named, sourceTree, runBuildCli,
-  type ProjectSettings, type BuildResult, type Definitions } from 'clank-builder';
+  getCpuFeatures, hasCpuFeature, type ProjectSettings, type BuildResult, type Definitions } from 'clank-builder';
 const definitions: Definitions = { FEATURE: 1 };
 const settings: ProjectSettings = { defines: definitions };
 const builder: ProjectBuilder = new Named(settings);
 builder.addExecutable('app', { sources: [sourceTree('src')] });
 const result: BuildResult | undefined = await runBuildCli(builder, 'app', ['--help']);
 void result;
+const cpuFeatures = await getCpuFeatures();
+const neon: boolean = cpuFeatures.CLANK_CPU_ARM_NEON;
+const avx: boolean = await hasCpuFeature('CLANK_CPU_X86_AVX2');
+void neon; void avx;
 `);
     run(['node', join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
       '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'consumer.ts'], consumer);
@@ -67,6 +71,14 @@ assert.equal(new library.ProjectBuilder().projectRoot(), process.cwd());
 assert.deepEqual(library.parseCli(['--release']), source.parseCli(['--release']));
 assert.deepEqual(library.sourceTree('src'), source.sourceTree('src'));
 assert.equal(library.stableHash('test'), source.stableHash('test'));
+const cpu = await library.getHostCpuFeatures();
+assert.equal(cpu.architecture, process.arch);
+assert.equal(cpu.platform, process.platform);
+if (!process.versions.bun) assert.equal(cpu.source, 'helper');
+else if (process.platform !== 'win32') assert.equal(cpu.source, 'ffi');
+assert.equal(typeof library.cpuFeatureDefinitions(cpu).CLANK_CPU_ARM_NEON, 'boolean');
+assert.equal(await library.hasCpuFeature('CLANK_CPU_X86_AVX2'), (await library.getCpuFeatures()).CLANK_CPU_X86_AVX2);
+
 const pool = new library.WorkerPool(2);
 try {
   const commands = await Promise.all([1, 2, 3].map(value => pool.run({
@@ -96,4 +108,4 @@ console.log(JSON.stringify(partition([1, 2, 3], value => value > 1)));\n`);
   } finally {
     await rm(consumer, { recursive: true, force: true });
   }
-}, 30_000);
+}, 120_000);

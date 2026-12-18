@@ -146,6 +146,8 @@ export interface ProjectSettings {
   /** Average static value-profile counters per site for Clang PGO generation (default: 256). */
   pgoValueCountersPerSite?: number;
   pgoTraining?: PgoTraining;
+  /** Inject global host CPU feature macros (default: true). Foreign targets use false. */
+  cpuFeatures?: boolean;
   jobs?: number;
   scheduler?: SchedulerOptions;
   cache?: false | IncrementalCacheOptions;
@@ -173,6 +175,7 @@ export interface BuildOverrides {
   /** Overrides the Clang PGO instrumentation counter reservation. */
   readonly pgoValueCountersPerSite?: number;
   readonly pgoTraining?: PgoTraining;
+  readonly cpuFeatures?: boolean;
   readonly jobs?: number;
   readonly scheduler?: SchedulerOptions;
   readonly cache?: false | IncrementalCacheOptions;

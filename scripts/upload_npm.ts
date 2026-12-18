@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { generateDtsBundle } from 'dts-bundle-generator';
+import { buildCpuFeatures } from '../build/cpu_features.build.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outputDir = join(root, 'dist');
@@ -27,6 +28,7 @@ async function buildPackage(): Promise<void> {
 
   await rm(outputDir, { recursive: true, force: true });
   await mkdir(outputDir, { recursive: true });
+  await buildCpuFeatures({ outputDirectory: join(outputDir, 'native') });
   // Bun bundles and tree-shakes by default. Keep all exports of build/index.ts.
   const bundle = await Bun.build({
     entrypoints: [join(root, 'build/index.ts')],
@@ -46,7 +48,7 @@ async function buildPackage(): Promise<void> {
     main: './index.js',
     types: './index.d.ts',
     exports: { '.': { types: './index.d.ts', import: './index.js', default: './index.js' } },
-    files: ['index.js', 'index.d.ts', 'README.md', 'LICENSE'],
+    files: ['index.js', 'index.d.ts', 'README.md', 'LICENSE', 'native/'],
     dependencies: { ...manifest.dependencies, '@types/node': nodeTypes },
   };
   delete publishedManifest.scripts;
@@ -58,6 +60,7 @@ async function buildPackage(): Promise<void> {
     copyFile(join(root, 'README.md'), join(outputDir, 'README.md')),
     copyFile(join(root, 'LICENSE'), join(outputDir, 'LICENSE')),
   ]);
+  await copyFile(join(root, 'modules/cpu_features/LICENSE'), join(outputDir, 'native/LICENSE.cpu_features'));
   console.log(`Package ready in ${outputDir}`);
 }
 
@@ -115,7 +118,7 @@ Authentication uses your npm configuration or NPM_CONFIG_TOKEN.`);
 }
 
 if (import.meta.main) {
-  main().catch(error => {
+  await main().catch(error => {
     console.error(error);
     process.exitCode = 1;
   });

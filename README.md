@@ -84,6 +84,61 @@ build.addExecutable('app', {
 
 Tasks can depend on other tasks, cache their input hashes, and must produce declared outputs. An output-less task runs on every build. Each task may invoke a subprocess safely through `context.run(argv)`. Rebuild triggers source/header dependency invalidation automatically.
 
+### CPU feature macros and build-script API
+
+Native C/C++ builds automatically receive global `CLANK_CPU_*` feature macros.
+They use **1 for true and 0 for false**, so `#if` works in both C and C++ without
+including `<stdbool.h>`. The catalog covers every x86/AArch64 feature field in
+our vendored Google `cpu_features`, including SSE versions, AVX/AVX2/AVX512
+subsets, FMA3/FMA4, AES/VAES, BMI/BMI2, AMX, NEON, SVE/SVE2, SME/SME2,
+cryptography, atomics, dot products and matrix extensions.
+
+```c
+#if CLANK_CPU_ARM_NEON
+/* ARM SIMD implementation */
+#elif CLANK_CPU_X86_AVX2
+/* x86 AVX2 implementation */
+#endif
+```
+
+Build scripts can query the same booleans through `cpu_arch.ts` or the public
+`index.ts` / NPM entry point:
+
+```ts
+import ProjectBuilder, { getCpuFeatures, hasCpuFeature } from './build/index.ts';
+// Direct module alternative: import getCpuFeatures from './build/cpu_arch.ts';
+const cpu = await getCpuFeatures();
+console.log(cpu.CLANK_CPU_ARM_SME2);
+console.log(await hasCpuFeature('CLANK_CPU_X86_AVX2'));
+const build = new ProjectBuilder({ cpuFeatures: true }); // default
+// build.setCPUFeatures(false), build.build({ cpuFeatures: false }),
+// or --no-cpu-features disables injection and avoids loading the detector.
+```
+
+Bun loads the appropriate shared library through `bun:ffi`; Node uses a small
+native probe built from the same C bridge. Capabilities are cached per process.
+A generated header is force-included in every C/C++ source, and its content is
+tracked by the incremental cache. Assembly sources do not receive that header.
+User `defines` can override individual CPU macros. This detection describes
+available CPU/OS capabilities; it does not add compiler ISA flags such as
+`-mavx2` or `-march=native`.
+
+Cross-target matrices and foreign OS/architectures receive all-false feature
+macros: the destination's CPU cannot be detected from the build host. Set
+explicit target `defines` for a known deployment CPU. Unsupported native host
+platforms also use conservative all-false values. Missing/broken native assets
+on supported hosts report an error instead of guessing.
+
+For a source checkout, bootstrap your local detector with
+`npm run build:cpu-features:native` (also run by `npm test`). To build all packaged
+variants, use `npm run build:cpu-features`: Clank cross-compiles with Zig for
+Windows/Linux/macOS on x86_64/ARM64, including separate Linux glibc and musl
+variants. The cpu_features build sets **cpuFeatures: false** to break the bootstrap
+dependency. NPM packaging builds and includes these native assets and their
+Apache-2.0 license automatically; consumers need no C compiler or Zig.
+
+See [the full CPU feature catalog and API](build/README.cpu_features.md).
+
 ### Parallel workers
 
 Clank uses a lazy, reusable `node:worker_threads` pool with one Worker per active
@@ -258,7 +313,7 @@ and [GCC instrumentation](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Opt
 
 ## Publishing to NPM
 
-Install development dependencies with `bun install`, then run:
+Install development dependencies with `bun install` and make Zig available on PATH, then run:
 
 ```sh
 npm run upload:npm -- --build-only # Generate the package in dist/
@@ -274,7 +329,8 @@ The script uses [Bun's bundler](https://bun.sh/docs/bundler) to transpile and co
 the library into one ESM `index.js`, with tree shaking and syntax optimization.
 It preserves every public API export. [dts-bundle-generator](https://github.com/timocov/dts-bundle-generator)
 combines the TypeScript declarations into `index.d.ts`. The prepared `dist/`
-package contains those two files, `package.json`, `README.md` and `LICENSE`.
+package contains those two files, `package.json`, `README.md`, `LICENSE`, and the
+CPU detector libraries/probes plus their upstream license under `native/`.
 Development scripts, tests and build-tool dependencies are excluded. Node.js
 types remain a dependency because they appear in the public declarations.
 

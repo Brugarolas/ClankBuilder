@@ -25,6 +25,8 @@ export function usage(): string {
   --max-load N             Optional system load threshold (POSIX)
   --no-adaptive            Disable live memory/load feedback
   --no-jobserver           Ignore the parent GNU make jobserver
+  --no-cpu-features        Disable automatic CPU feature macros
+  --cpu-features           Enable automatic CPU feature macros (default)
   --no-cache               Disable persistent hashes and artifact restoration
   --cache-dir PATH         Clank artifact store (default: .clank-cache)
   --hash-all               Rehash file contents instead of trusting file metadata
@@ -57,7 +59,7 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
   const result: {
     toolchain?: ToolchainName; toolchainDir?: string; profile?: Profile; lto?: LtoMode;
     pgo?: PgoMode; pgoDir?: string; pgoValueCountersPerSite?: number;
-    jobs?: number; scheduler?: SchedulerOptions; rebuild?: boolean; dryRun?: boolean; verbose?: boolean;
+    cpuFeatures?: boolean; jobs?: number; scheduler?: SchedulerOptions; rebuild?: boolean; dryRun?: boolean; verbose?: boolean;
     cache?: false | IncrementalCacheOptions; explain?: boolean;
     only: string[]; clean: boolean; run: boolean; doctor: boolean; programArgs: string[];
   } = { only: [], clean: false, run: false, doctor: false, programArgs: [] };
@@ -80,6 +82,8 @@ export function parseCli(argv: readonly string[]): CliOptions | 'help' {
     else if (key === '--dry-run') result.dryRun = true;
     else if (key === '--verbose') result.verbose = true;
     else if (key === '--explain') result.explain = true;
+    else if (key === '--cpu-features') result.cpuFeatures = true;
+    else if (key === '--no-cpu-features') result.cpuFeatures = false;
     else if (key === '--no-cache') result.cache = false;
     else if (key === '--hash-all') result.cache = { ...(result.cache || {}), trustFileMetadata: false };
     else if (key === '--clean') result.clean = true;
