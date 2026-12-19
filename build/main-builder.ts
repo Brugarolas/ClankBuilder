@@ -1219,11 +1219,21 @@ export default class ProjectBuilder {
                   }
                   if (preprocessedResult) {
                     searchPaths.push(...parseIncludeSearch(preprocessedResult.stderr));
-                    const preprocessedHash = await new ContentFingerprints().file(preprocessed);
-                    preprocessedDependencies = [...new Set([unit.source, ...parseDepfile(await readFile(depfile, 'utf8'), this.root)])];
-                    // Raw dependencies preserve debug checksums and macro information
-                    // even when a header edit leaves preprocessed C/C++ unchanged.
-                    artifactKey = await hash.group(preprocessedDependencies, ['object-v2', toolKey, ...unit.args, preprocessedHash]);
+                    // GCC before 14 handles target/optimization pragmas differently
+                    // under -E, so feature macros and even included headers can differ
+                    // from native compilation (PR preprocessor/87299). Inspect expanded
+                    // output to cover pragmas in headers and _Pragma expansions too.
+                    const targetPragmas = (tc.name === 'gcc' || tc.name === 'mingw') &&
+                      /^[ \t]*#[ \t]*pragma[ \t]+GCC[ \t]+(?:target|optimize|push_options|pop_options|reset_options)\b/m.test(await readFile(preprocessed, 'utf8'));
+                    if (targetPragmas) {
+                      explain(relative(this.root, unit.source), 'GCC target/optimization pragmas require native compilation');
+                    } else {
+                      const preprocessedHash = await new ContentFingerprints().file(preprocessed);
+                      preprocessedDependencies = [...new Set([unit.source, ...parseDepfile(await readFile(depfile, 'utf8'), this.root)])];
+                      // Raw dependencies preserve debug checksums and macro information
+                      // even when a header edit leaves preprocessed C/C++ unchanged.
+                      artifactKey = await hash.group(preprocessedDependencies, ['object-v2', toolKey, ...unit.args, preprocessedHash]);
+                    }
                   }
                   const restored = artifactKey && !options.rebuild && !interrupted ? await artifacts.restore(artifactKey, outputs) : undefined;
                   if (restored) {

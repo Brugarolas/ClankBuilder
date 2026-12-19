@@ -258,6 +258,9 @@ to discard stored variants. MSVC, PGO, assembly and recognized flags producing
 auxiliary outputs use in-place incremental checks without object restoration.
 Missing executables and shared libraries are linked again.
 Sources expanding clock macros such as `__TIME__` also bypass object restoration.
+GCC/MinGW units containing target or optimization pragmas, including in headers,
+use native compilation and in-place incremental checks because older GCC versions
+can select different headers under `-E`.
 
 ```ts
 const build = new ProjectBuilder({

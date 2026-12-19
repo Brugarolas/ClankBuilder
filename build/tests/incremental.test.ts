@@ -21,6 +21,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }): Promise<str
   return root;
 }
 const available = spawnSync('clang', ['--version'], { stdio: 'ignore' }).status === 0;
+const gccAvailable = (() => { try { detectToolchain('gcc'); return true; } catch { return false; } })();
 function project(root: string, value = 5): ProjectBuilder {
   const builder = new ProjectBuilder({ rootDir: root, toolchain: 'clang', jobs: 2, defines: { VALUE: value } });
   builder.addStaticLibrary('core', { sources: ['core.c'] });
@@ -198,6 +199,51 @@ test('clock macros use native compilation instead of storing an unstable object 
   assert.equal(second.compiled, 1); assert.equal(second.incremental!.restoredObjects, 0);
   assert.equal(spawnSync(second.outputs.app).status, 0);
 });
+
+test('GCC target pragmas in headers use native dependencies without object restoration',
+  { skip: !gccAvailable || !['arm64', 'x64', 'ia32'].includes(process.arch) }, async t => {
+    const root = await fixture(t);
+    await writeFile(join(root, 'options.h'), [
+      '#pragma GCC push_options',
+      '#if defined(__aarch64__)',
+      '#pragma GCC target("arch=armv8-a+nosimd")',
+      '#else',
+      '#pragma GCC target("no-sse")',
+      '#endif',
+      '',
+    ].join('\n'));
+    await writeFile(join(root, 'scalar.h'), '#define VALUE 5\n');
+    await writeFile(join(root, 'vector.h'), '#define VALUE 8\n');
+    await writeFile(join(root, 'main.c'), [
+      '#include "options.h"',
+      '#if defined(__ARM_NEON) || defined(__SSE__)',
+      '#include "vector.h"',
+      '#else',
+      '#include "scalar.h"',
+      '#endif',
+      'int main(void) { return VALUE; }',
+      '#pragma GCC pop_options',
+      '',
+    ].join('\n'));
+    const builder = new ProjectBuilder({ rootDir: root, toolchain: 'gcc' });
+    builder.addExecutable('app', { sources: ['main.c'] });
+    const first = await builder.build();
+    assert.equal(first.compiled, 1);
+    assert.equal(spawnSync(first.outputs.app).status, 5);
+    assert.equal((await readdir(root)).includes('.clank-cache'), false);
+    const warm = await builder.build();
+    assert.equal(warm.compiled, 0);
+    assert.equal(warm.workers!.completedCommands, 0);
+    const commands: { output: string }[] = JSON.parse(await readFile(join(first.buildDir, 'compile_commands.json'), 'utf8'));
+    await rm(commands[0].output);
+    const missing = await builder.build();
+    assert.equal(missing.compiled, 1);
+    assert.equal(missing.incremental!.restoredObjects, 0);
+    await writeFile(join(root, 'scalar.h'), '#define VALUE 9\n');
+    const edited = await builder.build();
+    assert.equal(edited.compiled, 1);
+    assert.equal(spawnSync(edited.outputs.app).status, 9);
+  });
 
 test('compiler binary content changes invalidate an unchanged version string', { skip: !available || process.platform === 'win32' }, async t => {
   const root = await fixture(t), bin = join(root, 'toolchain');
