@@ -20,3 +20,4 @@ export * from './cpu_arch.ts';
 export * from './src/build-path.ts';
 export * from './src/configure.ts';
 export * from './src/generators.ts';
+export * from './npm.ts';

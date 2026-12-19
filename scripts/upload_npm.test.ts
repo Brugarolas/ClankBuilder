@@ -47,6 +47,7 @@ test('packed library preserves the API and types and supports consumer tree shak
     await writeFile(join(consumer, 'consumer.ts'), `
 import ProjectBuilder, { ProjectBuilder as Named, sourceTree, runBuildCli,
   getCpuFeatures, getCrossCpuFeatures, hasCpuFeature, buildPath, type CpuFeatureOverrides,
+  prepareNpmPackage, publishNpmPackage, type NpmPackageOptions,
   type ProjectSettings, type BuildResult, type Definitions } from 'clank-builder';
 const definitions: Definitions = { FEATURE: 1 };
 const settings: ProjectSettings = { defines: definitions };
@@ -68,6 +69,8 @@ builder.addConfigureHeader({ name: 'config', output: buildPath('include/config.h
 builder.addHostExecutable('generator', { sources: ['generator.c'] });
 builder.addGenerator({ name: 'generated', tool: { target: 'generator' }, inputs: ['schema.txt'],
   outputs: [buildPath('generated.c')], args: ctx => [ctx.inputs[0], ctx.outputs[0]] });
+const npmOptions: NpmPackageOptions = { name: 'example-native', version: '1.0.0', scriptUrl: import.meta.url };
+void npmOptions; void prepareNpmPackage; void publishNpmPackage;
 `);
     run(['node', join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
       '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'consumer.ts'], consumer);
@@ -118,6 +121,19 @@ const cold = await builder.build();
 assert.equal(cold.compiled, 1);
 const warm = await builder.build();
 assert.equal(warm.workers.completedCommands, 0);
+const npmRoot = path.join(process.cwd(), 'publish-' + (process.versions.bun ? 'bun' : 'node'));
+for (const os of ['windows', 'linux', 'macos']) for (const arch of ['x86_64', 'arm64']) {
+  const directory = path.join(npmRoot, 'npm', os + '_' + arch);
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(path.join(directory, os === 'windows' ? 'test.exe' : 'test'), 'fixture');
+}
+const urls = await import('node:url');
+const prepared = await library.prepareNpmPackage({ name: 'test', version: '1.0.0',
+  scriptUrl: urls.pathToFileURL(path.join(npmRoot, 'publish.ts')) });
+assert.equal(prepared.platforms.length, 6);
+// Installation helpers must remain self-contained after minification/bundling.
+await library.runProcess([process.execPath, path.join(prepared.directory, 'install.cjs')], { cwd: process.cwd() });
+assert.equal((await fs.readdir(path.join(prepared.directory, 'npm'))).length, 1);
 console.log('packed library OK');
 `);
     for (const runtime of ['node', process.execPath]) {

@@ -379,7 +379,31 @@ optimized executable after the pipeline succeeds.
 Compiler details: [Clang PGO](https://clang.llvm.org/docs/UsersManual.html#profile-guided-optimization)
 and [GCC instrumentation](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html).
 
-## Publishing to NPM
+## Publish your compiled executables to NPM
+
+Clank can package existing binaries independently of `ProjectBuilder`. Put the
+platform folders in `npm/` beside a separate publishing script:
+`npm/windows_x86_64/tinypy.exe`, `npm/linux_arm64/tinypy`,
+`npm/macos_arm64/tinypy`, and the other supplied OS/architecture pairs.
+
+```ts
+// publish_npm.ts; npm/ is resolved beside this file, regardless of the cwd.
+import { publishNpmPackage } from 'clank-builder';
+
+await publishNpmPackage({
+  name: 'tinypy', version: '1.0.0', scriptUrl: import.meta.url,
+}, { access: 'public', dryRun: process.argv.includes('--dry-run') });
+```
+
+This generates `dist-npm/` and invokes normal `npm publish`. All supplied
+platforms are published in one package. During `npm install -g tinypy`, the
+installer retains the host binary and removes other platform folders from the
+installed copy; NPM registers the `tinypy` command. Supplied binaries are preserved.
+Use `prepareNpmPackage` to generate the package without publishing.
+
+See [the native package API and installation details](build/README.npm.md).
+
+## Publishing Clank Builder to NPM
 
 Install development dependencies with `bun install` and make Zig available on PATH, then run:
 

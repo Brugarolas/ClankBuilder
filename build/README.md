@@ -7,6 +7,7 @@ Ninja or XMake in the build pipeline.
 ## Files
 
 - `index.ts` — library entry point, re-exporting Clank's functions, classes, constants and types.
+- `npm.ts` — standalone packaging/publication of prebuilt executables with NPM installation and global command setup.
 - `main-builder.ts` — incremental compiler, target DAG and linker.
 - `src/types.ts` — typed public configuration API.
 - `src/toolchains.ts` — compiler and linker discovery.
@@ -34,7 +35,12 @@ import ProjectBuilder, { sourceTree, runBuildCli, type ProjectSettings } from '.
 To build the NPM package, run `npm run upload:npm -- --build-only` from the
 repository root. Use `--dry-run` to preview publication, or omit both options
 to publish. The package contains a bundled ESM `index.js`, a single `index.d.ts`,
-its manifest, README and ISC license. See [publishing instructions](../README.md#publishing-to-npm).
+its manifest, README and ISC license. See [publishing instructions](../README.md#publishing-clank-builder-to-npm).
+
+To distribute your own executables, use `prepareNpmPackage` / `publishNpmPackage`
+without a `ProjectBuilder`. Place `npm/OS_Arch/binary` beside your separate
+publishing script; installation selects the host platform and exposes the command
+through NPM's `bin` field. [Native package API](README.npm.md).
 
 ## New in this version
 

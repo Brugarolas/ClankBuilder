@@ -1,5 +1,6 @@
 /target
 /dist/
+/dist-npm/
 /.clank-cache/
 /*.clank-lock/
 .DS_Store
