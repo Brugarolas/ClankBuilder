@@ -27,8 +27,8 @@ build.addExecutable('app', { sources: ['main.c'], tasks: ['platform'] });
 `inputs`. Global compiler/include/link settings are inherited. These checks never
 execute destination programs. Type sizes are found using compile-time assertions.
 
-Positive and negative probe records are stored in the configuration's `.configure`
-directory. They track compiler/tool/environment/flag identity, source text,
+Positive and negative probe records are stored in `configure/` beneath
+`context.cacheDir`, inside the common project cache. They track compiler/tool/environment/flag identity, source text,
 discovered headers and include-directory contents. A missing header becoming
 available invalidates its negative result. An unchanged configuration task skips
 the callback entirely. `checks.statistics` reports executed/cached probes.

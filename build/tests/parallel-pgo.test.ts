@@ -61,8 +61,8 @@ int main(int argc, char **argv) {
         assert.equal(result.pgo!.merging!.peakActive, 2);
         assert.equal((await collectFiles(result.buildDir, '.gcda')).length, 2);
       } else {
-        assert.equal((await collectFiles(result.buildDir, '.profraw')).length, 6);
-        assert.equal((await collectFiles(result.buildDir, '.profdata')).length, 1);
+        assert.equal((await collectFiles(result.cacheDir!, '.profraw')).length, 6);
+        assert.equal((await collectFiles(result.cacheDir!, '.profdata')).length, 1);
       }
       const warm = await builder.build({ pgo: 'use' });
       assert.equal(warm.compiled, 0);

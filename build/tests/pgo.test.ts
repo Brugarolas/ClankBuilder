@@ -90,7 +90,7 @@ for (const toolchain of [gcc, clang]) {
       [join(root, 'training', 'first.data'), join(root, 'training', 'nested', 'second.data')].sort());
     const commands = JSON.parse(await readFile(join(result.buildDir, 'compile_commands.json'), 'utf8')) as { arguments: string[] }[];
     assert.ok(commands.every(command => command.arguments.some(arg => arg.startsWith('-fprofile-use'))));
-    const profiles = await collectFiles(result.buildDir, toolchain === gcc ? '.gcda' : '.profdata');
+    const profiles = await collectFiles(toolchain === gcc ? result.buildDir : result.cacheDir!, toolchain === gcc ? '.gcda' : '.profdata');
     assert.equal(profiles.length, toolchain === gcc ? 2 : 1);
     for (const path of profiles) assert.ok((await stat(path)).size > 0);
 

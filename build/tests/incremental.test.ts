@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, utimes, symlink, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -192,7 +193,7 @@ test('clock macros use native compilation instead of storing an unstable object 
   builder.addExecutable('app', { sources: ['main.c'] });
   const first = await builder.build();
   assert.equal(first.compiled, 1);
-  assert.equal((await readdir(root)).includes('.clank-cache'), false);
+  assert.equal(existsSync(join(root, '.clank-cache', 'v1')), false);
   const commands: { output: string }[] = JSON.parse(await readFile(join(first.buildDir, 'compile_commands.json'), 'utf8'));
   await rm(commands[0].output);
   const second = await builder.build();
@@ -230,7 +231,7 @@ test('GCC target pragmas in headers use native dependencies without object resto
     const first = await builder.build();
     assert.equal(first.compiled, 1);
     assert.equal(spawnSync(first.outputs.app).status, 5);
-    assert.equal((await readdir(root)).includes('.clank-cache'), false);
+    assert.equal(existsSync(join(root, '.clank-cache', 'v1')), false);
     const warm = await builder.build();
     assert.equal(warm.compiled, 0);
     assert.equal(warm.workers!.completedCommands, 0);
@@ -310,5 +311,5 @@ test('dry runs and disabled artifact caching leave no artifact store', { skip: !
   await project(root).build({ dryRun: true });
   assert.deepEqual((await readdir(root)).sort(), ['core.c', 'main.c']);
   await project(root).build({ cache: false });
-  assert.equal((await readdir(root)).includes('.clank-cache'), false);
+  assert.equal(existsSync(join(root, '.clank-cache', 'v1')), false);
 });

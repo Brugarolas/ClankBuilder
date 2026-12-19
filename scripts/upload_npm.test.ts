@@ -53,6 +53,8 @@ const definitions: Definitions = { FEATURE: 1 };
 const settings: ProjectSettings = { defines: definitions };
 const builder: ProjectBuilder = new Named(settings);
 builder.addExecutable('app', { sources: [sourceTree('src')] });
+builder.addStaticLibrary('zig-helper', { sources: ['helper.zig'], zigFlags: ['-O', 'ReleaseSafe'],
+  zigModules: { values: 'values.zig' }, zigInputs: ['resource.txt'] });
 const result: BuildResult | undefined = await runBuildCli(builder, 'app', ['--help']);
 void result;
 const cpuFeatures = await getCpuFeatures();
@@ -110,15 +112,16 @@ const fs = await import('node:fs/promises');
 const path = await import('node:path');
 const project = path.join(process.cwd(), 'native-' + (process.versions.bun ? 'bun' : 'node'));
 await fs.mkdir(project, { recursive: true });
+await fs.writeFile(path.join(project, 'helper.zig'), 'export fn from_zig() c_int { return 42; }');
 const builder = new library.ProjectBuilder({ rootDir: project, cpuFeatures: false, jobs: 2,
   includeDirs: [library.buildPath('include')] });
 builder.addConfigureHeader({ name: 'config', output: library.buildPath('include/config.h'),
   configure: async checks => ({ HAVE_STDINT: await checks.hasHeader('stdint.h') }) });
 builder.addGenerator({ name: 'generate', tool: process.execPath, inputs: [], outputs: [library.buildPath('generated.c')],
   args: ctx => ['-e', 'require("node:fs").writeFileSync(process.argv[1], "#include <config.h>" + String.fromCharCode(10) + "int generated(void) { return HAVE_STDINT; }")', ctx.outputs[0]] });
-builder.addStaticLibrary('generated', { sources: [library.buildPath('generated.c')], tasks: ['config', 'generate'] });
+builder.addStaticLibrary('generated', { sources: [library.buildPath('generated.c'), 'helper.zig'], tasks: ['config', 'generate'] });
 const cold = await builder.build();
-assert.equal(cold.compiled, 1);
+assert.equal(cold.compiled, 2);
 const warm = await builder.build();
 assert.equal(warm.workers.completedCommands, 0);
 const npmRoot = path.join(process.cwd(), 'publish-' + (process.versions.bun ? 'bun' : 'node'));

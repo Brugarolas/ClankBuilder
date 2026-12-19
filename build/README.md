@@ -1,8 +1,13 @@
-# Clank Builder — C/C++ build system written in TypeScript
+# Clank Builder — C/C++ and Zig build system written in TypeScript
 
 Clank directly compiles translation units with Clang/GCC/MinGW/MSVC and links
 static archives, shared libraries and executables. There is no CMake, Make,
 Ninja or XMake in the build pipeline.
+
+Zig sources compile with `zig build-obj` in the same Worker pool and can share
+targets with C/C++. Both C/C++ and Zig entry points are supported, along with
+named modules, generated sources, incremental imports/resources and cross targets.
+[Zig API and interoperability](README.zig.md).
 
 ## Files
 
@@ -13,6 +18,7 @@ Ninja or XMake in the build pipeline.
 - `src/toolchains.ts` — compiler and linker discovery.
 - `src/configure.ts` — cached compiler probes and configuration headers.
 - `src/generators.ts` — generator commands and depfile tracking in the compilation graph.
+- `src/zig.ts` — Zig import/resource dependency discovery.
 - `llvm_tblgen.build.ts` — LLVM 19.1.7 Support/TableGen build and warm-build validation.
 - `cpu_arch.ts` — query CPU feature booleans from a build script; also exported by `index.ts`.
 - `cpu_features.build.ts` — bootstrap native detectors with CPU injection disabled.
@@ -49,6 +55,11 @@ through NPM's `bin` field. [Native package API](README.npm.md).
 Clank persists file hashes and directory listings and maintains a content-addressed
 object/archive store in `.clank-cache/`. It validates include search changes,
 compiler/tool contents, selected environment variables and output integrity.
+Incremental metadata, compiler probes, response/preprocessing files, default PGO
+working data and Zig caches also live under that single cache root, separated by
+output tree/configuration. Use `cache.directory` to relocate the complete cache
+and `BuildResult.cacheDir` to find configuration state. Older caches migrate on
+the next build; `clean()` preserves this common cache.
 Ordinary GNU C/C++ cache misses use the actual preprocessed source to identify
 reusable objects. `clean()` preserves this store; `--rebuild` forces native tools.
 

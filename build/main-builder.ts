@@ -16,6 +16,7 @@ import { resolveBuildPath } from './src/build-path.ts';
 import { IncludeState, parseIncludeSearch, type DirectoryDigest } from './src/include-state.ts';
 import { CommandError, displayCommand, runProcess } from './src/process.ts';
 import { discoverSources, isSubPath, validateName } from './src/sources.ts';
+import { zigDependencies, zigCImportDependencies } from './src/zig.ts';
 import { arch as hostArchitecture, normalizeArchitecture } from './arch.ts';
 import { BuildGraph, artifactKey } from './src/graph/build-graph.ts';
 import { schedule, type SchedulerReport } from './src/scheduler/scheduler.ts';
@@ -77,7 +78,8 @@ interface CachedAction { fingerprint: string; outputFingerprint: string; }
 interface CachedTask extends CachedAction { dependencies?: string[]; searchPaths?: string[]; searchFingerprint?: string; }
 interface CachedUnit extends CachedAction { dependencies: string[]; searchPaths: string[]; searchFingerprint: string; }
 interface CacheFile { version: 3; units: Record<string, CachedUnit>; links: Record<string, CachedAction>; tasks: Record<string, CachedTask>; files: Record<string, FileDigest>; directories: Record<string, DirectoryDigest>; timings?: Record<string, number>; }
-interface BuildUnit { source: string; object: string; depfile: string; args: string[]; includes: string[]; }
+interface BuildUnit { source: string; object: string; depfile: string; args: string[]; includes: string[];
+  zig?: { cache: string; inputs: string[]; modules: Record<string, string>; env: NodeJS.ProcessEnv }; }
 interface BuildTargetData { target: Target; sources: string[]; objects: string[]; output: string; }
 
 const EMPTY_CACHE = (): CacheFile => ({ version: 3, units: {}, links: {}, tasks: {}, files: {}, directories: {}, timings: {} });
@@ -93,7 +95,8 @@ function mergeIncremental(...reports: (IncrementalReport | undefined)[]): Increm
 const COMPILER_ENV = ['PATH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'OBJC_INCLUDE_PATH', 'INCLUDE',
   'LIB', 'LIBPATH', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'IPHONEOS_DEPLOYMENT_TARGET', 'TVOS_DEPLOYMENT_TARGET',
   'WATCHOS_DEPLOYMENT_TARGET', 'SOURCE_DATE_EPOCH', 'GCC_EXEC_PREFIX', 'COMPILER_PATH', 'CL', '_CL_', 'LINK', '_LINK_',
-  'CCC_OVERRIDE_OPTIONS', 'DEVELOPER_DIR', 'VCToolsInstallDir', 'WindowsSdkDir', 'LANG', 'LC_ALL', 'LC_MESSAGES'];
+  'CCC_OVERRIDE_OPTIONS', 'DEVELOPER_DIR', 'VCToolsInstallDir', 'WindowsSdkDir', 'LANG', 'LC_ALL', 'LC_MESSAGES',
+  'ZIG_LIB_DIR', 'ZIG_LIBC', 'ZIG_GLOBAL_CACHE_DIR', 'ZIG_LOCAL_CACHE_DIR'];
 
 function environmentKey(env: NodeJS.ProcessEnv, names: readonly string[]): string {
   const values = [...new Set(names)].sort().map(name => [name, Object.entries(env).find(([key]) =>
@@ -118,8 +121,9 @@ function asDefinitions(definitions: Definitions | undefined, isMsvc: boolean): s
   return result;
 }
 
-function compileKind(source: string): 'c' | 'cxx' | 'asm' {
+function compileKind(source: string): 'c' | 'cxx' | 'asm' | 'zig' {
   const extension = extname(source);
+  if (extension === '.zig') return 'zig';
   if (['.cc', '.cpp', '.cxx', '.mm'].includes(extension)) return 'cxx';
   if (extension === '.S' || extension === '.s') return 'asm';
   return 'c';
@@ -196,6 +200,18 @@ async function writeAtomic(path: string, value: string): Promise<void> {
 async function writeIfChanged(path: string, value: string): Promise<void> {
   try { if (await readFile(path, 'utf8') === value) return; } catch { /* New output. */ }
   await writeAtomic(path, value);
+}
+
+/** Relocate engine-owned state from older output trees without discarding it. */
+async function migrateConfigurationCache(buildDir: string, cacheDir: string, migratePgo: boolean): Promise<void> {
+  await mkdir(cacheDir, { recursive: true });
+  for (const [oldName, newName] of [['cache.json', 'cache.json'], ['cache.in-progress', 'cache.in-progress'],
+    ['.configure', 'configure'], ['.zig-cache', 'zig'], ['rsp', 'rsp'], ...(migratePgo ? [['pgo-data', 'pgo-data']] : [])]) {
+    const previous = join(buildDir, oldName), current = join(cacheDir, newName);
+    if (!existsSync(previous)) continue;
+    if (existsSync(current)) await rm(previous, { recursive: true, force: true });
+    else await rename(previous, current);
+  }
 }
 
 function systemLib(value: string, tc: ResolvedCompiler): string[] {
@@ -405,7 +421,7 @@ export default class ProjectBuilder {
   /** Compatibility with the original script's one-executable API. */
   addFolderRecursivelyToProject(folderPath: string): Promise<void> {
     this.legacySources.push({ kind: 'source-tree', directory: folderPath,
-      extensions: ['.c', '.h','.cc', '.cpp', '.cxx', '.hpp', '.s', '.S', '.m', '.mm'], exclude: [] });
+      extensions: ['.c', '.h','.cc', '.cpp', '.cxx', '.hpp', '.s', '.S', '.m', '.mm', '.zig'], exclude: [] });
     return Promise.resolve();
   }
   addFileToProject(file: string): void { this.legacySources.push(file); }
@@ -459,7 +475,8 @@ export default class ProjectBuilder {
     return resolved;
   }
 
-  private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode, pgo: readonly string[] = [], cpuHeader?: string): BuildUnit[] {
+  private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode,
+    pgo: readonly string[] = [], cpuHeader?: string, zig?: ResolvedCompiler, zigEnv?: NodeJS.ProcessEnv, cpuDefinitions: Definitions = {}, cacheDir = dir): BuildUnit[] {
     const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolveBuildPath(this.root, dir, p));
     const platform = tc.targetPlatform ?? process.platform;
     const operatingSystem = platform === 'win32' ? 'windows' : platform === 'linux' ? 'linux' : platform === 'darwin' ? 'macos' : 'other';
@@ -475,6 +492,34 @@ export default class ProjectBuilder {
       const hash = stableHash(source).slice(0, 12);
       const object = join(dir, 'obj', target.name, `${basename(source).replace(/[^\w.-]/g, '_')}-${hash}.${isMsvc ? 'obj' : 'o'}`);
       const depfile = object + '.d';
+      if (kind === 'zig') {
+        if (!zig || !zigEnv) throw new Error('Zig compiler was not resolved');
+        const cache = join(cacheDir, 'zig', target.name, hash);
+        const inputs = (target.zigInputs ?? []).map(input => resolveBuildPath(this.root, dir, input));
+        const cpu = tc.hostArch === 'x64' ? 'x86_64' : tc.hostArch === 'arm64' ? 'aarch64' : tc.hostArch === 'x86' ? 'x86' : tc.hostArch;
+        const destination = tc.name === 'zig' ? tc.targetTriple
+          : `${cpu}-${platform === 'darwin' ? 'macos' : platform === 'win32' ? `windows-${isMsvc ? 'msvc' : 'gnu'}`
+            : platform === 'linux' ? `linux-${tc.targetTriple?.includes('musl') ? 'musl' : 'gnu'}` : platform}`;
+        const modules = Object.fromEntries(Object.entries(target.zigModules ?? {}).map(([name, path]) => {
+          if (!/^[A-Za-z_][A-Za-z_0-9.-]*$/.test(name) || ['root', 'std', 'builtin'].includes(name)) {
+            throw new Error(`Invalid Zig module name: ${name}`);
+          }
+          return [name, resolveBuildPath(this.root, dir, path)];
+        }));
+        const moduleFlags = ['-O', profile === 'debug' ? 'Debug' : 'ReleaseFast',
+          ...(destination ? ['-target', destination] : []),
+          ...(target.pic ?? target.kind === 'shared' ? ['-fPIC'] : []),
+          ...asDefinitions({ ...cpuDefinitions, ...defines }, false),
+          ...includePaths.flatMap(path => ['-I', path]),
+          ...(this.settings.zigFlags ?? []), ...(target.zigFlags ?? [])];
+        const imports = (self: string) => Object.keys(modules).filter(name => name !== self).flatMap(name => ['--dep', name]);
+        const args = [zig.cCompiler, 'build-obj', '-fllvm', '-fcompiler-rt', '-lc', '-j1',
+          ...(profile === 'release' ? ['-fstrip'] : ['-fno-strip']),
+          ...moduleFlags, ...imports('root'), `-Mroot=${source}`,
+          ...Object.entries(modules).flatMap(([name, path]) => [...moduleFlags, ...imports(name), `-M${name}=${path}`]),
+          '--cache-dir', cache, '--global-cache-dir', zigEnv.ZIG_GLOBAL_CACHE_DIR!, `-femit-bin=${object}`];
+        return { source, object, depfile, args, includes: [...includePaths, ...inputs], zig: { cache, inputs, modules, env: zigEnv } };
+      }
       const compiler = kind === 'cxx' ? tc.cxxCompiler : tc.cCompiler;
       const flags = [
         ...compileOptions(tc, profile, lto, kind, target.pic ?? target.kind === 'shared', target.threads ?? this.settings.threads ?? false),
@@ -615,6 +660,14 @@ export default class ProjectBuilder {
       throw new Error(`Refusing to clean a build directory belonging to another project: ${this.outputBase}`);
     }
     await rm(this.outputBase, { recursive: true, force: true });
+  }
+
+  private cacheDirectory(options: BuildOverrides = {}): string {
+    return resolve(this.root, ((options.cache || {}).directory ?? (this.settings.cache || {}).directory) || '.clank-cache');
+  }
+
+  private configurationCache(dir: string, options: BuildOverrides): string {
+    return join(this.cacheDirectory(options), 'builds', stableHash(this.outputBase).slice(0, 16), basename(dir));
   }
 
   /** Build all registered platform targets, or a normal native build when none exist. */
@@ -894,6 +947,9 @@ export default class ProjectBuilder {
         cFlags: [...(target.cFlags ?? []), ...(replacement.cFlags ?? [])],
         cxxFlags: [...(target.cxxFlags ?? []), ...(replacement.cxxFlags ?? [])],
         asmFlags: [...(target.asmFlags ?? []), ...(replacement.asmFlags ?? [])],
+        zigFlags: [...(target.zigFlags ?? []), ...(replacement.zigFlags ?? [])],
+        zigInputs: [...(target.zigInputs ?? []), ...(replacement.zigInputs ?? [])],
+        zigModules: { ...target.zigModules, ...replacement.zigModules },
         linkFlags: [...(target.linkFlags ?? []), ...(replacement.linkFlags ?? [])],
         libraries: [...(target.libraries ?? []), ...(replacement.libraries ?? [])],
       };
@@ -925,9 +981,15 @@ export default class ProjectBuilder {
     const targetLabel = (tc.name === 'zig' ? (tc.targetTriple ?? tc.hostArch) : tc.hostArch).replace(/[^a-zA-Z0-9_.-]/g, '_');
     // Both PGO phases share one directory: GCC keys its profiles by object path.
     const dir = join(this.outputBase, `${profile}-${tc.name}-${targetLabel}${lto ? `-${lto}lto` : ''}${pgo ? '-pgo' : ''}`);
-    const pgoDir = resolve(this.root, options.pgoDir ?? this.settings.pgoDir ?? join(dir, 'pgo-data'));
+    const cacheDirectory = this.cacheDirectory(options);
+    const cacheDir = this.configurationCache(dir, options);
+    const pgoDir = resolve(this.root, options.pgoDir ?? this.settings.pgoDir ?? join(cacheDir, 'pgo-data'));
     if (pgo === true) return await this.buildWithPgo(options, tc, targets, dir, pgoDir, workers, hostTools);
     const pgoArgs = pgoFlags(pgo, tc, pgoDir);
+    if (!options.dryRun && await validFile(join(this.outputBase, '.bruga-build.json'))) {
+      await this.claimOutput();
+      await migrateConfigurationCache(dir, cacheDir, !options.pgoDir && !this.settings.pgoDir);
+    }
     // Reserve more value-profile nodes only while compiling instrumented C/C++.
     // IR instrumentation is emitted by Clang before LTO linking, so the linker
     // must not receive the frontend's -mllvm option.
@@ -941,19 +1003,22 @@ export default class ProjectBuilder {
     }
     if (!options.dryRun) {
       await this.claimOutput();
+      await migrateConfigurationCache(dir, cacheDir, !options.pgoDir && !this.settings.pgoDir);
       // Claim/validate the output directory before creating any PGO children.
       // Otherwise a fresh Clang build rejects its own pgo-data as unowned.
       if (pgo === 'generate' && isClangDriver(tc)) await mkdir(pgoDir, { recursive: true });
     }
     const cpuHeader = (options.cpuFeatures ?? this.settings.cpuFeatures ?? true) ? join(dir, 'clank-cpu-features.h') : undefined;
+    let cpuDefinitions: Definitions = {};
     if (cpuHeader) {
       const definitions = await cpuFeaturesForTarget({ architecture: tc.hostArch,
         platform: tc.targetPlatform ?? process.platform, cross: !!crossTarget },
         this.settings.crossCpuFeatures ?? {}, options.crossCpuFeatures ?? {}, crossOptions?.crossCpuFeatures ?? {});
+      cpuDefinitions = definitions;
       if (!options.dryRun) await writeIfChanged(cpuHeader, cpuFeaturesHeader(definitions));
     }
-    const cachePath = join(dir, 'cache.json');
-    const journalPath = join(dir, 'cache.in-progress');
+    const cachePath = join(cacheDir, 'cache.json');
+    const journalPath = join(cacheDir, 'cache.in-progress');
     const interrupted = await validFile(journalPath);
     // Never trust a previous fingerprint after a process died while replacing an artifact.
     const cache = interrupted ? EMPTY_CACHE() : await loadCache(cachePath);
@@ -961,16 +1026,20 @@ export default class ProjectBuilder {
     const cacheOptions = options.cache === false || (options.cache === undefined && this.settings.cache === false)
       ? false : { ...(this.settings.cache || {}), ...(options.cache || {}) };
     const cacheEnabled = cacheOptions !== false;
-    const cacheDirectory = resolve(this.root, (cacheOptions && cacheOptions.directory) || '.clank-cache');
+    if (tc.name === 'zig') {
+      // Keep Zig's C/C++ and native-language compiler caches project-local too.
+      tc.env.ZIG_GLOBAL_CACHE_DIR ??= join(cacheDirectory, 'zig-global');
+      tc.env.ZIG_LOCAL_CACHE_DIR ??= join(cacheDir, 'zig', 'c');
+    }
     const hash = new ContentFingerprints(cache.files, cacheEnabled && (cacheOptions ? cacheOptions.trustFileMetadata !== false : true));
     const includeState = new IncludeState(new Set([this.outputScanBase ?? this.outputBase, this.outputBase, cacheDirectory,
       `${this.outputBase}.clank-lock`, pgoDir,
-      ...['obj', 'lib', 'bin', '.configure', 'cache.json', 'cache.in-progress', 'compile_commands.json'].map(name => join(dir, name))]), cache.directories,
+      ...['obj', 'lib', 'bin', '.configure', '.zig-cache', 'cache.json', 'cache.in-progress', 'compile_commands.json'].map(name => join(dir, name))]), cache.directories,
       cacheEnabled && cacheOptions.trustFileMetadata !== false, new Map([[dir, ['.preprocess-']]]));
     const artifacts = cacheEnabled && !pgo && tc.family === 'gnu' ? new ArtifactCache(cacheDirectory) : undefined;
     const envKey = environmentKey(tc.env, [...COMPILER_ENV, ...(cacheOptions ? cacheOptions.envInputs ?? [] : [])]);
     const toolFiles = [...new Set([tc.cCompiler, tc.cxxCompiler, tc.linker, tc.librarian])];
-    const toolKey = await hash.group(toolFiles, ['incremental-v3', this.root, tc.identity, envKey]);
+    let toolKey = await hash.group(toolFiles, ['incremental-v3', this.root, tc.identity, envKey]);
     let restoredObjects = 0, restoredLinks = 0;
     const explain = (label: string, reason: string): void => {
       if (options.explain ?? this.settings.explain ?? verbose) console.log(`[explain] ${label}: ${reason}`);
@@ -1071,7 +1140,7 @@ export default class ProjectBuilder {
           if (options.dryRun) { console.log(`[dry-run] task: ${name}`); completedTasks.add(name); return; }
           const tracked = new Set<string>(), directories = new Set<string>();
           const context: TaskContext = {
-            rootDir: this.root, buildDir: dir, outputBase: this.outputScanBase ?? this.outputBase, env: tc.env,
+            rootDir: this.root, buildDir: dir, cacheDir, cacheBase: cacheDirectory, outputBase: this.outputScanBase ?? this.outputBase, env: tc.env,
             compiler: tc, toolchainKey: await hash.group(task.usesToolchain && cpuHeader ? [cpuHeader] : [], [toolKey, environmentKey(tc.env, task.envInputs ?? [])]), executables: executablePaths,
             resolve: resolveInput,
             trackInputs: paths => { for (const path of paths) tracked.add(resolve(path)); },
@@ -1146,10 +1215,25 @@ export default class ProjectBuilder {
       // Complete the preparation DAG before source discovery, including on cold builds.
       report = mergeReports(report, await schedule(taskGraph.plan(), policy, server, hooks));
       await flush();
+      const discovered = new Map<string, string[]>();
+      for (const target of targets) discovered.set(target.name,
+        await discoverSources(this.root, target.sources, this.outputScanBase ?? this.outputBase, dir, [cacheDirectory]));
+      let zig: ResolvedCompiler | undefined, zigEnv: NodeJS.ProcessEnv | undefined;
+      if ([...discovered.values()].some(sources => sources.some(source => compileKind(source) === 'zig'))) {
+        zig = tc.name === 'zig' ? tc : detectToolchain('zig', {
+          toolchainDir: options.zigToolchainDir ?? this.settings.zigToolchainDir, env: tc.env,
+        });
+        zigEnv = { ...zig.env, ZIG_GLOBAL_CACHE_DIR: zig.env.ZIG_GLOBAL_CACHE_DIR ?? join(cacheDirectory, 'zig-global'),
+          ZIG_LOCAL_CACHE_DIR: join(cacheDir, 'zig') };
+        if (!toolFiles.includes(zig.cCompiler)) toolFiles.push(zig.cCompiler);
+        toolKey = await hash.group(toolFiles, ['incremental-v3', this.root, tc.identity, envKey, zig.identity,
+          environmentKey(zigEnv, COMPILER_ENV)]);
+      }
       for (const target of targets) {
-        const sources = await discoverSources(this.root, target.sources, this.outputScanBase ?? this.outputBase, dir);
+        const sources = discovered.get(target.name)!;
         if (!sources.length) throw new Error(`Target ${target.name}: no source files matched`);
-        const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target, sources, dir, tc, profile, lto, compilePgoArgs, cpuHeader);
+        const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target,
+          sources, dir, tc, profile, lto, compilePgoArgs, cpuHeader, zig, zigEnv, cpuDefinitions, cacheDir);
         unitsByTarget.set(target.name, units);
         targetData.set(target.name, { target, sources, objects: units.map(x => x.object), output: outputPath(dir, target, tc) });
         for (const unit of units) compilationCommands.push({ directory: this.root, file: unit.source, arguments: unit.args, output: unit.object });
@@ -1162,13 +1246,13 @@ export default class ProjectBuilder {
           const previous = cache.units[unit.object];
           const kind = compileKind(unit.source);
           graph.add({ id, kind: kind === 'asm' ? 'assemble' : 'compile', label: relative(this.root, unit.source),
-            inputs: [...new Set([unit.source, ...(previous?.dependencies ?? [])])],
-            outputs: tc.family === 'gnu' ? [unit.object, unit.depfile] : [unit.object],
+            inputs: [...new Set([unit.source, ...(unit.zig?.inputs ?? []), ...Object.values(unit.zig?.modules ?? {}), ...(previous?.dependencies ?? [])])],
+            outputs: tc.family === 'gnu' || unit.zig ? [unit.object, unit.depfile] : [unit.object],
             dependencies: [...this.taskNames(target.tasks ?? [])].filter(name => this.tasks.get(name)?.phase === 'build' && !completedTasks.has(name)).map(name => `task:${name}`),
-            resources: { pool: 'compile', cpu: 1, memoryMiB: target.compileMemoryMiB ?? (kind === 'cxx' ? 768 : kind === 'asm' ? 64 : 256) },
+            resources: { pool: 'compile', cpu: 1, memoryMiB: target.compileMemoryMiB ?? (kind === 'zig' ? 1024 : kind === 'cxx' ? 768 : kind === 'asm' ? 64 : 256) },
             estimateMs: estimate(id, kind === 'cxx' ? 2000 : 500),
             run: async () => {
-              const outputs = tc.family === 'gnu' ? [unit.object, unit.depfile] : [unit.object];
+              const outputs = tc.family === 'gnu' || unit.zig ? [unit.object, unit.depfile] : [unit.object];
               let reason = options.rebuild ? 'forced rebuild' : interrupted ? 'previous build was interrupted' : 'no previous successful compilation';
               if (!options.rebuild && previous) {
                 try {
@@ -1198,8 +1282,8 @@ export default class ProjectBuilder {
                 // Cache only ordinary GNU C/C++ actions. Instrumentation, modules and
                 // flags producing undeclared side files must run the real compiler.
                 const sideOutputs = /^(-g(?:split-dwarf)|-save-temps|--coverage|-f(?:profile|test-coverage|coverage|modules|plugin|pch|dump|stack-usage|callgraph-info|diagnostics-file|optimization-record|save-optimization-record)|-ftime-trace|-MJ|-serialize-diagnostics|-emit-pch|-include-pch|-include-pth)/;
-                if (artifacts && kind !== 'asm' && !unit.args.some(arg => sideOutputs.test(arg))) {
-                  temporary = await mkdtemp(join(dir, '.preprocess-'));
+                if (artifacts && kind !== 'asm' && kind !== 'zig' && !unit.args.some(arg => sideOutputs.test(arg))) {
+                  temporary = await mkdtemp(join(cacheDir, 'preprocess-'));
                   const preprocessed = join(temporary, 'source.i');
                   const depfile = join(temporary, 'source.d');
                   const args: string[] = [];
@@ -1252,11 +1336,27 @@ export default class ProjectBuilder {
                     return;
                   }
                 }
+                const zigInputs = unit.zig ? await zigDependencies(unit.source, unit.zig.inputs, this.root,
+                  unit.includes, this.outputScanBase ?? this.outputBase, unit.zig.modules) : undefined;
+                if (zigInputs) {
+                  searchPaths.push(...zigInputs.searchPaths);
+                  await hash.group(zigInputs.dependencies, []);
+                  // This unit has already missed Clank's cache. Discard its old
+                  // C-import depfiles so obsolete headers cannot survive in them.
+                  await rm(unit.zig!.cache, { recursive: true, force: true });
+                }
                 const started = performance.now();
-                const result = await runCommand(lease, unit.args, { cwd: this.root, env: tc.env });
+                const result = await runCommand(lease, unit.args, { cwd: this.root, env: unit.zig?.env ?? tc.env });
                 const elapsed = performance.now() - started;
                 let dependencies: string[];
-                if (tc.family === 'gnu') {
+                if (unit.zig) {
+                  dependencies = [...zigInputs!.dependencies, ...await zigCImportDependencies(unit.zig.cache, this.root)];
+                  await hash.assertUnchanged([...zigInputs!.dependencies, ...toolFiles]);
+                  const escape = (path: string) => path.replace(/([\\\s#:])/g, '\\$1');
+                  await writeAtomic(unit.depfile, `${escape(unit.object)}: ${[...new Set(dependencies)].map(escape).join(' ')}\n`);
+                  if (result.stdout.trim()) process.stdout.write(result.stdout);
+                  if (result.stderr.trim()) process.stderr.write(result.stderr);
+                } else if (tc.family === 'gnu') {
                   if (!(await validFile(unit.depfile))) throw new Error(`Compiler did not create dependency file: ${unit.depfile}`);
                   dependencies = parseDepfile(await readFile(unit.depfile, 'utf8'), this.root);
                   if (result.stdout.trim()) process.stdout.write(result.stdout);
@@ -1288,7 +1388,7 @@ export default class ProjectBuilder {
                   searchPaths, searchFingerprint: await includeState.fingerprint(searchPaths) };
                 if (artifactKey) await artifacts!.store(artifactKey, outputs, result.stdout, result.stderr);
                 compiled++;
-                if (!verbose) console.log(`  [C/C++] ${relative(this.root, unit.source)}`);
+                if (!verbose) console.log(`  [${kind === 'zig' ? 'Zig' : 'C/C++'}] ${relative(this.root, unit.source)}`);
                 return elapsed;
               } catch (error) {
                 await Promise.all([rm(unit.object, { force: true }), rm(unit.depfile, { force: true })]);
@@ -1352,7 +1452,7 @@ export default class ProjectBuilder {
             }
             if (archive) await rm(output, { force: true });
             if (verbose) console.log(displayCommand(command));
-            const actualCommand = await this.responseCommand(command, dir, target, tc);
+            const actualCommand = await this.responseCommand(command, cacheDir, target, tc);
             try {
               const started = performance.now();
               const result = await runCommand(workers, actualCommand, { cwd: this.root, env: tc.env });
@@ -1399,7 +1499,7 @@ export default class ProjectBuilder {
     console.log(`Build ${options.dryRun ? 'plan' : 'complete'}: ${compiled} compiled, ${reused} reused, ${linked} linked in ${(durationMs / 1000).toFixed(2)}s`);
     const incremental = { ...hash.statistics, restoredObjects, restoredLinks };
     if (verbose) console.log(`[cache] ${incremental.reusedHashes} file hashes reused, ${incremental.bytesRead} bytes hashed, ${restoredObjects} objects and ${restoredLinks} archives restored`);
-    return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])), compiled, reused, linked, durationMs, scheduler: report, incremental, toolchain: tc.name, arch: tc.hostArch, buildDir: dir, runtimeBinDir: tc.runtimeBinDir, targetTriple: tc.targetTriple, targetPlatform: tc.targetPlatform };
+    return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])), compiled, reused, linked, durationMs, scheduler: report, incremental, toolchain: tc.name, arch: tc.hostArch, buildDir: dir, cacheDir, runtimeBinDir: tc.runtimeBinDir, targetTriple: tc.targetTriple, targetPlatform: tc.targetPlatform };
   }
 
   async compileProject(buildDir?: string, _llvmBinFolder?: string): Promise<BuildResult> {

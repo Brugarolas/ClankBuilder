@@ -37,14 +37,14 @@ for (const compiler of ['gcc', 'clang'] as const) {
       const first = await builder.build({ only: ['app'] });
       assert.equal(first.compiled, 6); assert.equal(first.linked, 4); assert.equal(first.scheduler!.peakActive, 4);
       assert.equal(spawnSync(first.outputs.app).status, 0);
-      const cache = JSON.parse(await readFile(join(first.buildDir, 'cache.json'), 'utf8')); assert.ok(Object.keys(cache.timings).length >= 12);
+      const cache = JSON.parse(await readFile(join(first.cacheDir!, 'cache.json'), 'utf8')); assert.ok(Object.keys(cache.timings).length >= 12);
       const noop = await builder.build({ only: ['app'] }); assert.equal(noop.compiled, 0); assert.equal(noop.reused, 6); assert.equal(noop.linked, 0);
       await put('seed.txt', '5');
       const changed = await builder.build(); assert.equal(changed.compiled, 1); assert.equal(changed.linked, 1); assert.equal(spawnSync(changed.outputs.app).status, 1);
       await put('seed.txt', '4');
       await builder.build();
       // A stale journal must invalidate otherwise apparently reusable objects.
-      await writeFile(join(first.buildDir, 'cache.in-progress'), 'interrupted');
+      await writeFile(join(first.cacheDir!, 'cache.in-progress'), 'interrupted');
       const rebuilt = await builder.build(); assert.equal(rebuilt.compiled, 6);
       const subset = await builder.build({ only: ['b'] }); assert.deepEqual(Object.keys(subset.outputs), ['d', 'b']);
       const dry = await builder.build({ dryRun: true, rebuild: true }); assert.equal(dry.compiled, 6);

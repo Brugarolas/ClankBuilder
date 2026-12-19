@@ -3,8 +3,8 @@ import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { SourceInput } from './types.ts';
 import { resolveBuildPath } from './build-path.ts';
 
-const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache', '.clank-cache']);
-const COMPILE_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm']);
+const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache', '.clank-cache', '.zig-cache', 'zig-cache', 'zig-out']);
+const COMPILE_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm', '.zig']);
 
 export function normalizePath(path: string): string { return path.split(sep).join('/'); }
 
@@ -25,9 +25,11 @@ export function globRegex(pattern: string): RegExp {
   return new RegExp(out + '$');
 }
 
-export async function discoverSources(root: string, inputs: readonly SourceInput[], buildDir?: string, configurationDir = buildDir): Promise<string[]> {
+export async function discoverSources(root: string, inputs: readonly SourceInput[], buildDir?: string, configurationDir = buildDir,
+  excludedDirectories: readonly string[] = []): Promise<string[]> {
   const result = new Set<string>();
   const absBuild = buildDir ? resolve(buildDir) : undefined;
+  const excludedRoots = [...excludedDirectories.map(path => resolve(path)), ...(absBuild ? [absBuild] : [])];
   for (const input of inputs) {
     if (typeof input === 'string' || input.kind === 'build-path') {
       if (typeof input !== 'string' && !configurationDir) throw new Error('Generated sources require a build configuration directory');
@@ -43,7 +45,7 @@ export async function discoverSources(root: string, inputs: readonly SourceInput
       const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         const abs = resolve(dir, entry.name);
-        if (abs === absBuild || (absBuild && abs.startsWith(absBuild + sep))) continue;
+        if (excludedRoots.some(path => abs === path || abs.startsWith(path + sep))) continue;
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
           if (!IGNORED_DIRS.has(entry.name)) await walk(abs);

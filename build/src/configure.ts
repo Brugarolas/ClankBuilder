@@ -55,7 +55,7 @@ export class CompilerChecks {
   constructor(context: TaskContext, defaults: CompilerCheckOptions = {}) {
     this.tail = Promise.resolve(); this.hash = new ContentFingerprints();
     this.context = context; this.defaults = defaults;
-    this.search = new IncludeState(new Set([context.outputBase]));
+    this.search = new IncludeState(new Set([context.outputBase, context.cacheBase]));
   }
   get statistics(): { executed: number; cached: number } { return { executed: this.executed, cached: this.cached }; }
   async finish(): Promise<void> { await this.tail; }
@@ -97,7 +97,7 @@ export class CompilerChecks {
     ctx.trackInputs(explicit);
     const text = includes(options.headers) + source + '\n';
     const key = await this.hash.group(explicit, [ctx.toolchainKey, stage, language, ...flags, ...libraries, text]);
-    const base = join(ctx.buildDir, '.configure');
+    const base = join(ctx.cacheDir, 'configure');
     const recordPath = join(base, `${key}.json`);
     try {
       const previous: ProbeRecord = JSON.parse(await readFile(recordPath, 'utf8'));

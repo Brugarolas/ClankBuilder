@@ -56,7 +56,7 @@ export type SourceInput = FileInput | SourceTree;
 export function sourceTree(directory: string, options: { extensions?: readonly string[]; exclude?: readonly string[] } = {}): SourceTree {
   return {
     kind: 'source-tree', directory,
-    extensions: options.extensions ?? ['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm'],
+    extensions: options.extensions ?? ['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm', '.zig'],
     exclude: options.exclude ?? [],
   };
 }
@@ -70,6 +70,12 @@ export interface Target {
   readonly cFlags?: readonly string[];
   readonly cxxFlags?: readonly string[];
   readonly asmFlags?: readonly string[];
+  /** Zig build-obj options. C/C++ commonFlags are not passed to Zig. */
+  readonly zigFlags?: readonly string[];
+  /** Extra files/directories used by computed @import/@embedFile expressions. */
+  readonly zigInputs?: readonly FileInput[];
+  /** Named Zig modules, e.g. @import("math") -> zigModules: { math: 'math/root.zig' }. */
+  readonly zigModules?: Readonly<Record<string, FileInput>>;
   readonly linkFlags?: readonly string[];
   readonly libraries?: readonly string[];
   readonly dependencies?: readonly string[];
@@ -86,6 +92,9 @@ export interface Target {
 export interface TaskContext {
   readonly rootDir: string;
   readonly buildDir: string;
+  /** Configuration-specific state inside the common project cache. */
+  readonly cacheDir: string;
+  readonly cacheBase: string;
   readonly env: NodeJS.ProcessEnv;
   readonly compiler: ResolvedCompiler;
   readonly toolchainKey: string;
@@ -184,6 +193,8 @@ export interface ProjectSettings {
   buildDir?: string;
   toolchain?: ToolchainName;
   toolchainDir?: string;
+  /** Zig installation directory for .zig sources when using another C/C++ toolchain. */
+  zigToolchainDir?: string;
   profile?: Profile;
   lto?: LtoMode;
   pgo?: PgoMode;
@@ -197,7 +208,7 @@ export interface ProjectSettings {
   crossCpuFeatures?: CpuFeatureOverrides;
   /** Native tool settings; generators are built for the machine executing Clank. */
   host?: Pick<ProjectSettings, 'toolchain' | 'toolchainDir' | 'profile' | 'lto' | 'cpuFeatures' |
-    'defines' | 'includeDirs' | 'commonFlags' | 'cFlags' | 'cxxFlags' | 'linkFlags' | 'libraries'>;
+    'zigToolchainDir' | 'zigFlags' | 'defines' | 'includeDirs' | 'commonFlags' | 'cFlags' | 'cxxFlags' | 'linkFlags' | 'libraries'>;
   jobs?: number;
   scheduler?: SchedulerOptions;
   cache?: false | IncrementalCacheOptions;
@@ -208,6 +219,7 @@ export interface ProjectSettings {
   cFlags?: readonly string[];
   cxxFlags?: readonly string[];
   asmFlags?: readonly string[];
+  zigFlags?: readonly string[];
   linkFlags?: readonly string[];
   libraries?: readonly string[];
   threads?: boolean;
@@ -218,6 +230,7 @@ export interface ProjectSettings {
 export interface BuildOverrides {
   readonly toolchain?: ToolchainName;
   readonly toolchainDir?: string;
+  readonly zigToolchainDir?: string;
   readonly profile?: Profile;
   readonly lto?: LtoMode;
   readonly pgo?: PgoMode;
@@ -239,7 +252,7 @@ export interface BuildOverrides {
 
 /** Per-platform overrides for a named C/C++ target. */
 export type CrossTargetOverride = Partial<Pick<Target,
-  'sources' | 'defines' | 'cFlags' | 'cxxFlags' | 'asmFlags' |
+  'sources' | 'defines' | 'cFlags' | 'cxxFlags' | 'asmFlags' | 'zigFlags' | 'zigInputs' | 'zigModules' |
   'linkFlags' | 'libraries' | 'pic' | 'threads' | 'outputName'
 >>;
 
@@ -259,6 +272,8 @@ export interface BuildResult {
   readonly toolchain: string;
   readonly arch: Architecture;
   readonly buildDir: string;
+  /** Configuration-specific cache directory; cross results expose it per destination. */
+  readonly cacheDir?: string;
   readonly runtimeBinDir?: string;
   readonly hostTools?: Readonly<Record<string, string>>;
   readonly scheduler?: import('./scheduler/scheduler.ts').SchedulerReport;

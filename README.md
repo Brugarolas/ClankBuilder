@@ -1,6 +1,6 @@
 # Clank Build
 
-**C/C++ builds expressed in ordinary TypeScript.** No CMake, Ninja, Make, or shell scripts are used by the build engine. Bun executes the TypeScript configuration; the engine invokes native compilers directly.
+**C/C++ and Zig builds expressed in ordinary TypeScript.** No CMake, Ninja, Make, or shell scripts are used by the build engine. Bun executes the TypeScript configuration; the engine invokes native compilers directly.
 
 Based on the four original files (`main-builder.ts`, `arch.ts`, `extended.ts`, and `build-project.ts`), rewritten into a complete initial build system rather than incrementally patching the original unsafe command runner.
 
@@ -47,6 +47,28 @@ export and a named export.
 
 Install the published library with `bun add clank-builder` or `npm install clank-builder`.
 When embedding the sources directly, import from `./index.ts` as the example scripts do.
+
+### Zig and mixed-language targets
+
+Executable, static-library and shared-library targets can mix `.zig`, C and C++
+sources. Zig roots compile in the same Worker pool and link through the C ABI:
+
+```ts
+build.addExecutable('mixed-app', {
+  sources: ['src/main.cpp', 'src/helpers.c', 'src/math.zig'],
+  zigFlags: ['-O', 'ReleaseSafe'], // optional Zig-specific compiler flags
+});
+```
+
+Install Zig 0.15.2+ on PATH, or select its installation with `zigToolchainDir`.
+You can keep your native Clang/GCC/MSVC C/C++ toolchain. A normal Zig
+`pub fn main()` is supported too. Imported modules and embedded resources are
+tracked by the incremental cache, and mixed targets support registered cross
+destinations. `zigModules` declares named modules; `zigInputs` covers computed
+imports and resource paths. List imported modules as dependencies rather than
+independent compilation roots.
+
+See [Zig interoperability, modules, profiles and limits](build/README.zig.md).
 
 ### Automatic platform macros
 
@@ -242,6 +264,14 @@ cache service. File hashes and include-directory listings persist between builds
 Unchanged files reuse their SHA-256 digest when inode, size, mode and nanosecond
 mtime/ctime match. Hashing streams files with bounded I/O concurrency.
 
+All engine caches share `.clank-cache/`, or the configured `cache.directory`.
+Configuration metadata, compiler probes, response files, preprocessing temporaries,
+PGO working data and Zig caches live beneath that root, with separate namespaces
+for output trees, configurations and cross destinations. `BuildResult.cacheDir`
+locates an individual configuration's cache. Generated code, objects, libraries,
+executables and `compile_commands.json` remain in the build output directory.
+Older configuration caches are migrated from the output tree on its next build.
+
 Ordinary GCC/Clang/MinGW/Zig C/C++ compilations also use a content-addressed
 artifact store in `.clank-cache/`. After an in-place cache miss, Clank preprocesses
 the source with the selected compiler and hashes the result together with raw
@@ -359,7 +389,7 @@ optimized executable after the pipeline succeeds.
 - Clang requires its `compiler-rt` profiling runtime and a matching `llvm-profdata`, discovered next to the compiler,
   through `xcrun` on macOS, or on PATH (override it with training option `profdata: '/path/to/llvm-profdata'`).
   Raw profiles are isolated per training session and merged into one
-  `<build directory>/pgo-data/merged.profdata`. `pgoDir` / `--pgo-dir` can change
+  `<configuration cache>/pgo-data/merged.profdata`. `pgoDir` / `--pgo-dir` can change
   the Clang profile directory.
 - GCC/MinGW accumulates counters separately for each active Worker, merges them
   with `gcov-tool` matching the compiler version, then copies the resulting `.gcda`
