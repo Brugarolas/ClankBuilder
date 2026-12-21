@@ -27,7 +27,7 @@ async function fixture(): Promise<string> {
 }
 
 function project(root: string, toolchain: 'clang' | 'gcc' = 'clang', suffix = ''): ProjectBuilder {
-  const builder = new ProjectBuilder({ rootDir: root, buildDir: 'build-ts', toolchain, profile: 'debug', jobs: 2, includeDirs: ['include'], defines: { ...suffix ? { TOKEN: suffix } : {} } });
+  const builder = new ProjectBuilder({ rootDir: root, buildDir: 'build', toolchain, profile: 'debug', jobs: 2, includeDirs: ['include'], defines: { ...suffix ? { TOKEN: suffix } : {} } });
   builder.addStaticLibrary('core', { sources: [sourceTree('lib', { extensions: ['.c'] })] });
   builder.addExecutable('sample', { sources: ['app/main.c'], dependencies: ['core'] });
   return builder;
@@ -122,6 +122,7 @@ test('target dependency cycles and unsafe build directories are rejected', async
   const root = await fixture();
   t.after(async () => { await rm(root, { recursive: true, force: true }); });
   assert.throws(() => new ProjectBuilder({ rootDir: root, buildDir: '.' }), /Build directory must/);
+  assert.throws(() => new ProjectBuilder({ rootDir: root, buildDir: '.clank-lock/output' }), /protected source tree/);
   const builder = new ProjectBuilder({ rootDir: root });
   builder.addStaticLibrary('a', { sources: ['lib/a/value.c'], dependencies: ['b'] });
   builder.addStaticLibrary('b', { sources: ['lib/b/value.c'], dependencies: ['a'] });

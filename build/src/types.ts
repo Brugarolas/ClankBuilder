@@ -190,6 +190,7 @@ export interface IncrementalReport {
 
 export interface ProjectSettings {
   rootDir?: string;
+  /** Output directory relative to rootDir (default: build); keep separate from sources. */
   buildDir?: string;
   toolchain?: ToolchainName;
   toolchainDir?: string;

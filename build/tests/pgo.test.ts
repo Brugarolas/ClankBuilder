@@ -57,9 +57,11 @@ function project(root: string, toolchain: ToolchainName): ProjectBuilder {
 
 test('PGO input discovery recurses, filters, deduplicates and excludes build outputs', async t => {
   const root = await fixture(t);
-  const output = join(root, 'build-ts');
+  const output = join(root, 'build');
   await mkdir(output);
   await writeFile(join(output, 'generated.data'), '3');
+  await mkdir(join(root, '.clank-lock', 'build'), { recursive: true });
+  await writeFile(join(root, '.clank-lock', 'build', 'ignored.data'), '4');
   const files = await trainingFiles(root, output, { inputs: ['.', 'training/first.data'], extensions: ['data'] });
   assert.deepEqual(files, [join(root, 'training', 'first.data'), join(root, 'training', 'nested', 'second.data')].sort());
   await assert.rejects(trainingFiles(root, output, { inputs: [] }), /at least one/);
@@ -138,7 +140,7 @@ test('PGO validation and dry-run never train or create outputs', { skip: !availa
   await assert.rejects(builder.build({ pgoTraining: { inputs: ['training'], memoryMiB: 0 } }), /memoryMiB/);
   const planned = await builder.build({ dryRun: true });
   assert.equal(planned.compiled, 4);
-  assert.equal(existsSync(join(root, 'build-ts')), false);
+  assert.equal(existsSync(join(root, 'build')), false);
   assert.equal(existsSync(join(root, 'training.log')), false);
   builder.addExecutable('other', { sources: ['main.c'], dependencies: ['core'] });
   await assert.rejects(builder.build(), /specify pgoTraining.target/);
@@ -151,7 +153,7 @@ test('failed training stops before profile-use compilation', { skip: !available(
   const root = await fixture(t);
   await writeFile(join(root, 'training', 'first.data'), 'x');
   await assert.rejects(project(root, gcc).build(), /PGO training failed/);
-  const commands = JSON.parse(await readFile(join(root, 'build-ts', `release-${gcc}-${detectToolchain(gcc).hostArch}-pgo`, 'compile_commands.json'), 'utf8')) as { arguments: string[] }[];
+  const commands = JSON.parse(await readFile(join(root, 'build', `release-${gcc}-${detectToolchain(gcc).hostArch}-pgo`, 'compile_commands.json'), 'utf8')) as { arguments: string[] }[];
   assert.ok(commands.every(command => command.arguments.includes('-fprofile-generate')));
 });
 

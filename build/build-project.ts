@@ -3,7 +3,7 @@ import ProjectBuilder, { sourceTree, runBuildCli } from './index.ts';
 
 const builder = new ProjectBuilder({
   rootDir: process.cwd(),
-  buildDir: 'build-ts',
+  buildDir: 'build-clank',
   toolchain: 'auto',
   includeDirs: ['include'],
   profile: 'release',

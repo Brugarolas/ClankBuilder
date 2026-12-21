@@ -1,9 +1,13 @@
 import { mkdir, readFile, writeFile, rm, stat, lstat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 
 interface Owner { pid: number; host: string; token: string; }
+export function buildLockDirectory(outputBase: string): string {
+  return join(dirname(resolve(outputBase)), '.clank-lock');
+}
+
 function alive(owner: Owner): boolean {
   if (owner.host !== hostname() || !Number.isSafeInteger(owner.pid) || owner.pid < 1) return true;
   try { process.kill(owner.pid, 0); return true; }
@@ -12,7 +16,7 @@ function alive(owner: Owner): boolean {
 
 /** One writer per output tree, including clean() and complete PGO/cross pipelines. */
 export async function acquireBuildLock(outputBase: string): Promise<() => Promise<void>> {
-  const lock = `${outputBase}.clank-lock`;
+  const lock = join(buildLockDirectory(outputBase), basename(resolve(outputBase)));
   const ownerFile = join(lock, 'owner.json');
   const owner: Owner = { pid: process.pid, host: hostname(), token: randomUUID() };
   await mkdir(dirname(lock), { recursive: true });

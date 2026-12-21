@@ -15,7 +15,7 @@ import ProjectBuilder, { sourceTree, runBuildCli } from 'clank-builder';
 
 const build = new ProjectBuilder({
   rootDir: process.cwd(),
-  buildDir: 'build-ts',
+  buildDir: 'build-clank',
   includeDirs: ['include'],
   toolchain: 'auto',
   profile: 'release',
@@ -322,9 +322,11 @@ captured by a closure must be represented by inputs or `version`.
 `BuildResult.incremental` reports files hashed, hashes reused, bytes read for
 incremental fingerprints, objects restored and archives restored (`restoredLinks`).
 `--verbose` also prints these counters. Cache metadata uses schema v3; older
-metadata causes a one-time rebuild. A lock beside the build directory protects
-builds and cleans from concurrent writers, and stale locks with dead local owners
-are recovered. `--dry-run` creates neither locks nor cache files.
+metadata causes a one-time rebuild. Locks live in `.clank-lock/` beside the output
+directories: `build-mimalloc/` uses `.clank-lock/build-mimalloc/owner.json`.
+Each output tree has its own lock, protecting builds and cleans from concurrent
+writers. Stale locks with dead local owners are recovered, and releasing a lock
+removes its entry. `--dry-run` creates neither locks nor cache files.
 
 Run the incremental regressions with `node --test build/tests/incremental.test.ts`
 or `bun test build/tests/incremental.test.ts`.

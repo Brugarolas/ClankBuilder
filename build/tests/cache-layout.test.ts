@@ -13,6 +13,8 @@ test('all engine caches share the configured root, survive clean and migrate fro
   await mkdir(base);
   // A root sourceTree must not discover sources from a custom cache directory.
   await writeFile(join(base, 'not-a-source.zig'), 'this is not valid Zig');
+  await mkdir(join(root, '.clank-lock'));
+  await writeFile(join(root, '.clank-lock', 'not-a-source.zig'), 'this is not valid Zig either');
   await writeFile(join(root, 'main.c'), '#include <config.h>\nint main(void) { return !HAVE_STDINT; }\n');
   const counts: number[] = [];
   const project = (buildDir: string) => {

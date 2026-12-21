@@ -60,14 +60,14 @@ for (const lto of [false, 'full', 'thin'] as const satisfies readonly LtoMode[])
       // Some newer runtimes may allocate a larger fallback pool; the 17.x runtime
       // used for this regression has the standard 1024-node fallback pool.
       await assert.rejects(builder.build({ pgo: true, lto, pgoValueCountersPerSite: 1 }), /value-profile counters exhausted.*incomplete profile was not merged/);
-      const raw = await collectFiles(join(root, 'build-ts'), '.profraw');
+      const raw = await collectFiles(join(root, 'build'), '.profraw');
       assert.equal(raw.length, 1);
       const low = join(root, 'low.profdata');
       const merged = spawnSync('llvm-profdata', ['merge', raw[0], '-o', low], { encoding: 'utf8' });
       assert.equal(merged.status, 0, merged.stderr);
       const lowValues = await profileValues(low);
       assert.ok(lowValues < 3072, `Unexpected low-reservation value count: ${lowValues}`);
-      assert.equal((await collectFiles(join(root, 'build-ts'), '.profdata')).length, 0);
+      assert.equal((await collectFiles(join(root, 'build'), '.profdata')).length, 0);
       const generated = await builder.build({ pgo: 'generate', lto });
       const commands = JSON.parse(await readFile(join(generated.buildDir, 'compile_commands.json'), 'utf8'));
       assert.ok(commands[0].arguments.includes('-vp-counters-per-site=256'));

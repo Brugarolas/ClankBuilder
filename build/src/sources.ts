@@ -3,7 +3,7 @@ import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { SourceInput } from './types.ts';
 import { resolveBuildPath } from './build-path.ts';
 
-const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache', '.clank-cache', '.zig-cache', 'zig-cache', 'zig-out']);
+const IGNORED_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules', '.cache', '.clank-cache', '.clank-lock', '.zig-cache', 'zig-cache', 'zig-out']);
 const COMPILE_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cxx', '.s', '.S', '.m', '.mm', '.zig']);
 
 export function normalizePath(path: string): string { return path.split(sep).join('/'); }

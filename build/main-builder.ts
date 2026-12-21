@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { detectToolchain, defaultJobs, parseZigTarget } from './src/toolchains.ts';
 import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, validFile, type FileDigest } from './src/depfile.ts';
 import { ArtifactCache } from './src/artifact-cache.ts';
-import { acquireBuildLock } from './src/build-lock.ts';
+import { acquireBuildLock, buildLockDirectory } from './src/build-lock.ts';
 import { cpuFeaturesForTarget, cpuFeaturesHeader } from './src/cpu-features.ts';
 import { createConfigureHeaderTask, type ConfigureHeaderOptions } from './src/configure.ts';
 import { createGeneratorTask } from './src/generators.ts';
@@ -236,12 +236,12 @@ export default class ProjectBuilder {
   constructor(settings: ProjectSettings = {}) {
     this.settings = { ...settings };
     this.root = resolve(settings.rootDir ?? process.cwd());
-    this.outputBase = resolve(this.root, settings.buildDir ?? 'build-ts');
+    this.outputBase = resolve(this.root, settings.buildDir ?? 'build');
     if (!isSubPath(this.root, this.outputBase)) {
       throw new Error('Build directory must be a child of the project root, not the root itself.');
     }
     const first = relative(this.root, this.outputBase).split(sep)[0].toLowerCase();
-    if (new Set(['src', 'examples', 'include', 'lib', 'tests', 'tools', 'builder', 'node_modules', '.git', '.hg']).has(first)) {
+    if (new Set(['src', 'examples', 'include', 'lib', 'tests', 'tools', 'builder', 'node_modules', '.git', '.hg', '.clank-lock']).has(first)) {
       throw new Error(`Refusing a build output directory inside protected source tree: ${this.outputBase}`);
     }
   }
@@ -1033,7 +1033,7 @@ export default class ProjectBuilder {
     }
     const hash = new ContentFingerprints(cache.files, cacheEnabled && (cacheOptions ? cacheOptions.trustFileMetadata !== false : true));
     const includeState = new IncludeState(new Set([this.outputScanBase ?? this.outputBase, this.outputBase, cacheDirectory,
-      `${this.outputBase}.clank-lock`, pgoDir,
+      buildLockDirectory(this.outputBase), pgoDir,
       ...['obj', 'lib', 'bin', '.configure', '.zig-cache', 'cache.json', 'cache.in-progress', 'compile_commands.json'].map(name => join(dir, name))]), cache.directories,
       cacheEnabled && cacheOptions.trustFileMetadata !== false, new Map([[dir, ['.preprocess-']]]));
     const artifacts = cacheEnabled && !pgo && tc.family === 'gnu' ? new ArtifactCache(cacheDirectory) : undefined;

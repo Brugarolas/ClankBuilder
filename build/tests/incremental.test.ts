@@ -295,15 +295,39 @@ test('generator code, declared tools/env and tampered outputs invalidate its cac
 test('a concurrent build/clean is rejected and dead owners can be recovered', { skip: !available }, async t => {
   const root = await fixture(t); await sources(root);
   const builder = project(root);
-  const release = await acquireBuildLock(join(root, 'build-ts'));
+  const release = await acquireBuildLock(join(root, 'build'));
   try {
     await assert.rejects(builder.build(), /locked by another/);
     await assert.rejects(builder.clean(), /locked by another/);
   } finally { await release(); }
-  await mkdir(join(root, 'build-ts.clank-lock'));
+  assert.deepEqual(await readdir(join(root, '.clank-lock')), []);
+  await mkdir(join(root, '.clank-lock', 'build'));
   const { hostname } = await import('node:os');
-  await writeFile(join(root, 'build-ts.clank-lock/owner.json'), JSON.stringify({ pid: 2147483647, host: hostname(), token: 'dead' }));
+  await writeFile(join(root, '.clank-lock', 'build', 'owner.json'), JSON.stringify({ pid: 2147483647, host: hostname(), token: 'dead' }));
   await builder.build();
+  assert.deepEqual(await readdir(join(root, '.clank-lock')), []);
+  assert.equal(existsSync(join(root, 'build.clank-lock')), false);
+});
+
+test('locks share a hidden directory while keeping output trees independent', async t => {
+  const root = await fixture(t);
+  const output = join(root, 'build-mimalloc');
+  const other = join(root, 'build-system');
+  const release = await acquireBuildLock(output);
+  t.after(release);
+  const releaseOther = await acquireBuildLock(other);
+  t.after(releaseOther);
+  assert.deepEqual((await readdir(root)), ['.clank-lock']);
+  assert.deepEqual((await readdir(join(root, '.clank-lock'))).sort(), ['build-mimalloc', 'build-system']);
+  await assert.rejects(acquireBuildLock(output + '/'), /locked by another/);
+  await release();
+  assert.deepEqual(await readdir(join(root, '.clank-lock')), ['build-system']);
+  await assert.rejects(acquireBuildLock(other), /locked by another/);
+  const reacquired = await acquireBuildLock(output);
+  try { await assert.rejects(acquireBuildLock(output), /locked by another/); }
+  finally { await reacquired(); }
+  await releaseOther();
+  assert.deepEqual(await readdir(join(root, '.clank-lock')), []);
 });
 
 test('dry runs and disabled artifact caching leave no artifact store', { skip: !available }, async t => {

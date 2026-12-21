@@ -2,6 +2,10 @@
 /dist/
 /dist-npm/
 /.clank-cache/
+/.clank-lock/
+/build-mimalloc*/
+/build-system*/
+/build-clank/
 /*.clank-lock/
 .DS_Store
 /.idea

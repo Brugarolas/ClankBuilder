@@ -178,12 +178,10 @@ async function main(): Promise<void> {
   const windows = process.platform === 'win32';
   const linux = process.platform === 'linux';
   const determinismFlags = windows ? [] : ['-ffp-contract=off', '-fno-fast-math'];
-  const baseBuildDir = 'build-ts';
-
   const builder = new ProjectBuilder({
     rootDir: root,
     // Separate allocator/JIT combinations for reproducible benchmarks.
-    buildDir: `${useMimalloc ? `${baseBuildDir}-mimalloc` : baseBuildDir}${jit === 'on' ? '-jit' : ''}`,
+    buildDir: `build-${allocator}${jit === 'on' ? '-jit' : ''}`,
     toolchain: 'auto',
     // Automatic PGO defaults to release; normal builds retain the debug default.
     profile: automaticPgo ? 'release' : 'debug',

@@ -49,7 +49,7 @@ export class IncludeState {
       }
       const visible = entries.filter(entry => !this.excluded.has(join(directory, entry.name)) &&
         !this.ignoredPrefixes.get(directory)?.some(prefix => entry.name.startsWith(prefix)) &&
-        !['.git', '.hg', '.svn', 'node_modules', '.clank-cache'].includes(entry.name));
+        !['.git', '.hg', '.svn', 'node_modules', '.clank-cache', '.clank-lock'].includes(entry.name));
       const items = await Promise.all(visible.map(async entry => {
         const path = join(directory, entry.name);
         if (entry.kind === 'directory') return [entry.name, await this.tree(path, visited)];

@@ -5,6 +5,7 @@ import { isSubPath } from './sources.ts';
 import { runProcess } from './process.ts';
 import type { PgoTraining, ResolvedCompiler } from './types.ts';
 import { findAppleTool } from './toolchains.ts';
+import { buildLockDirectory } from './build-lock.ts';
 
 export async function hasProfileData(path: string): Promise<boolean> {
   try { const info = await stat(path); return info.isFile() && info.size > 0; }
@@ -35,7 +36,7 @@ export async function trainingFiles(root: string, outputBase: string, training: 
   const directories = new Set<string>();
   const extensions = training.extensions?.map(ext => ext.startsWith('.') ? ext : `.${ext}`);
   const visit = async (path: string): Promise<void> => {
-    if ([outputBase, join(root, '.clank-cache'), `${outputBase}.clank-lock`, ...excludedDirectories]
+    if ([outputBase, join(root, '.clank-cache'), join(root, '.clank-lock'), buildLockDirectory(outputBase), ...excludedDirectories]
       .some(excluded => path === excluded || isSubPath(excluded, path))) return;
     const info = await lstat(path);
     if (info.isSymbolicLink()) throw new Error(`PGO training does not follow symbolic links: ${path}`);
