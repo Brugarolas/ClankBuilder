@@ -273,6 +273,21 @@ export interface BuildResult {
   readonly toolchain: string;
   readonly arch: Architecture;
   readonly buildDir: string;
+  /** Resolved configuration, rather than a description inferred from directory names. */
+  readonly configuration?: {
+    readonly profile: Profile;
+    readonly lto: LtoMode;
+    readonly pgo: PgoMode;
+    /** Exact profile inputs consumed by the optimizer (including custom pgoDir). */
+    readonly profileFiles: readonly string[];
+  };
+  readonly compiler?: {
+    readonly path: string;
+    readonly args: readonly string[];
+    readonly identity: string;
+    readonly version?: string;
+  };
+  readonly dryRun?: boolean;
   /** Configuration-specific cache directory; cross results expose it per destination. */
   readonly cacheDir?: string;
   readonly runtimeBinDir?: string;
@@ -304,6 +319,7 @@ export interface ResolvedCompiler {
   readonly librarian: string;
   readonly env: NodeJS.ProcessEnv;
   readonly identity: string;
+  readonly version?: string;
   readonly hostArch: Architecture;
   readonly targetPlatform?: NodeJS.Platform;
   readonly runtimeBinDir?: string;

@@ -22,3 +22,7 @@ export * from './src/build-path.ts';
 export * from './src/configure.ts';
 export * from './src/generators.ts';
 export * from './npm.ts';
+export * from './release.ts';
+export * from './src/binary.ts';
+export * from './src/binary-validation.ts';
+export * from './src/windows-runtime.ts';

@@ -178,7 +178,7 @@ function compilerCandidate(
       name: actualName, family: 'gnu', cCompiler: cc, cxxCompiler: cxx, linker: cxx, librarian,
       librarianStyle: appleLibtool ? 'apple-libtool' : 'ar',
       env, hostArch: compiledArch === 'unknown' ? nativeArch : compiledArch, runtimeBinDir: bin, targetTriple: triple.trim().split(/\s+/)[0],
-      identity: stableHash(JSON.stringify({ cc, cxx, librarian, version, triple, platform, bin })),
+      version, identity: stableHash(JSON.stringify({ cc, cxx, librarian, version, triple, platform, bin })),
     };
   }
   return undefined;
@@ -222,7 +222,7 @@ function zigCandidate(
     cCompilerArgs: ['cc', ...targetArgs], cxxCompilerArgs: ['c++', ...targetArgs], librarianArgs: ['ar'],
     env: configuredEnv, hostArch: parsed.architecture, targetPlatform: parsed.platform,
     targetTriple: parsed.triple, runtimeBinDir: bin,
-    identity: stableHash(JSON.stringify({ zig, version, target: parsed.triple ?? 'native', bin })),
+    version, identity: stableHash(JSON.stringify({ zig, version, target: parsed.triple ?? 'native', bin })),
   };
 }
 
@@ -276,7 +276,7 @@ function msvcCandidate(
   return {
     name: kind, family: 'msvc', cCompiler: cc, cxxCompiler: cc, linker, librarian: ar,
     env, hostArch: nativeArch, runtimeBinDir: dirname(cc),
-    identity: stableHash(JSON.stringify({ cc, linker, ar, version, include: env.INCLUDE, lib: env.LIB })),
+    version, identity: stableHash(JSON.stringify({ cc, linker, ar, version, include: env.INCLUDE, lib: env.LIB })),
   };
 }
 

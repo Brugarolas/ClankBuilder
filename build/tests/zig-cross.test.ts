@@ -155,7 +155,7 @@ test('FireZstd project script selects modern modules and architecture-specific A
   const builderDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   try {
     mkdirSync(join(project, 'builder', 'src'), { recursive: true });
-    for (const file of ['arch.ts', 'cpu_arch.ts', 'extended.ts', 'main-builder.ts', 'cli.ts', 'index.ts', 'npm.ts']) {
+    for (const file of ['arch.ts', 'cpu_arch.ts', 'extended.ts', 'main-builder.ts', 'cli.ts', 'index.ts', 'npm.ts', 'release.ts']) {
       cpSync(join(builderDir, file), join(project, 'builder', file));
     }
     cpSync(join(builderDir, 'example_zstd.build.ts'), join(project, 'builder', 'firezstd.build.ts'));

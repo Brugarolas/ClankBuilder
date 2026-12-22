@@ -34,7 +34,7 @@ export function usage(): string {
   --lto MODE               off | thin | full
   --pgo MODE               auto | off | generate | use (auto uses configured training)
   --pgo-value-counters-per-site N  Clang PGO static reservation (default: 256; range: 1-256)
-  --pgo-dir PATH           Clang profile directory (default: <build dir>/pgo-data)
+  --pgo-dir PATH           Clang profile directory (default: <configuration cache>/pgo-data)
   --target NAME            Only build a selected target and its dependencies
   --rebuild                Recompile and relink everything
   --clean                  Remove builder-owned outputs and stop

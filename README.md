@@ -361,6 +361,15 @@ or `bun test build/tests/incremental.test.ts`.
 - Strict failures on compiler errors; never silently report a successful build after a failed compiler invocation.
 - Cross-compilation available as an option, but it requires to have Zig compiler installed on your system.
 
+## Tested binary archives
+
+Use `prepareBinaryPackage({ build, target, name, outputDir, logsDir, validate })`
+to stage and validate the executable from a `BuildResult`, bundle Windows runtime
+DLLs, and create ZIP/tar.gz archives with build metadata and SHA-256 checksums.
+`requirePgo: true` checks the optimizer's recorded profile inputs, including
+profiles in custom caches; no consumer needs to guess build directory layouts.
+See [the binary distribution API](build/README.release.md).
+
 ## Automatic PGO
 
 After defining your executable, enable PGO and provide representative inputs:

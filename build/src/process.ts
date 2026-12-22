@@ -34,14 +34,19 @@ export function displayCommand(command: readonly string[]): string {
 /** Never runs through a shell; argument boundaries are preserved on all platforms. */
 export async function runProcess(
   argv: readonly string[],
-  options: { cwd: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; printOutput?: boolean },
+  options: { cwd: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; printOutput?: boolean; timeoutMs?: number },
 ): Promise<ProcessResult> {
   if (argv.length === 0) throw new Error('Cannot execute an empty command');
+  if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1)) {
+    throw new Error('Process timeoutMs must be a positive integer');
+  }
   return await new Promise<ProcessResult>((yes, no) => {
     let settled = false;
     const child = spawn(argv[0], [...argv.slice(1)], {
       cwd: resolve(options.cwd), env: options.env ?? process.env, shell: false,
       windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], signal: options.signal,
+      timeout: options.timeoutMs,
+      killSignal: options.timeoutMs === undefined ? undefined : 'SIGKILL',
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];

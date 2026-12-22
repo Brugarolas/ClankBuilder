@@ -1512,7 +1512,13 @@ export default class ProjectBuilder {
     console.log(`Build ${options.dryRun ? 'plan' : 'complete'}: ${compiled} compiled, ${reused} reused, ${linked} linked in ${(durationMs / 1000).toFixed(2)}s`);
     const incremental = { ...hash.statistics, restoredObjects, restoredLinks };
     if (verbose) console.log(`[cache] ${incremental.reusedHashes} file hashes reused, ${incremental.bytesRead} bytes hashed, ${restoredObjects} objects and ${restoredLinks} archives restored`);
-    return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])), compiled, reused, linked, durationMs, scheduler: report, incremental, toolchain: tc.name, arch: tc.hostArch, buildDir: dir, cacheDir, runtimeBinDir: tc.runtimeBinDir, targetTriple: tc.targetTriple, targetPlatform: tc.targetPlatform };
+    return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])),
+      compiled, reused, linked, durationMs, scheduler: report, incremental,
+      toolchain: tc.name, arch: tc.hostArch, buildDir: dir, cacheDir,
+      configuration: { profile, lto, pgo, profileFiles: profileInputs },
+      compiler: { path: tc.cCompiler, args: tc.cCompilerArgs ?? [], identity: tc.identity, version: tc.version },
+      dryRun: options.dryRun ?? false,
+      runtimeBinDir: tc.runtimeBinDir, targetTriple: tc.targetTriple, targetPlatform: tc.targetPlatform };
   }
 
   async compileProject(buildDir?: string, _llvmBinFolder?: string): Promise<BuildResult> {

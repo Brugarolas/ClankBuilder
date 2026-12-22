@@ -9,6 +9,7 @@ import { detectToolchain } from '../src/toolchains.ts';
 import { collectFiles, trainingFiles, findProfdata } from '../src/pgo.ts';
 import { runProcess } from '../src/process.ts';
 import { parseCli } from '../cli.ts';
+import { prepareBinaryPackage } from '../release.ts';
 
 const gcc: ToolchainName = process.platform === 'win32' ? 'mingw' : 'gcc';
 const clang: ToolchainName = process.platform === 'win32' ? 'clang-mingw' : 'clang';
@@ -94,9 +95,13 @@ for (const toolchain of [gcc, clang]) {
     assert.ok(commands.every(command => command.arguments.some(arg => arg.startsWith('-fprofile-use'))));
     const profiles = await collectFiles(toolchain === gcc ? result.buildDir : result.cacheDir!, toolchain === gcc ? '.gcda' : '.profdata');
     assert.equal(profiles.length, toolchain === gcc ? 2 : 1);
+    assert.deepEqual([...result.configuration!.profileFiles].sort(), profiles.sort());
+    assert.equal(result.configuration?.pgo, 'use');
+    assert.equal(result.configuration?.profile, 'release');
     for (const path of profiles) assert.ok((await stat(path)).size > 0);
 
     const cached = await builder.build({ pgo: 'use' });
+    assert.deepEqual(cached.configuration, result.configuration);
     assert.equal(cached.compiled, 0);
     assert.equal(cached.linked, 0);
     // Change only profile contents to verify that unchanged compiler commands
@@ -126,6 +131,20 @@ for (const toolchain of [gcc, clang]) {
     assert.equal(existsSync(result.buildDir), false);
   });
 }
+
+test('Clang release packaging consumes the actual custom PGO path outside the binary tree', { skip: !available(clang) }, async t => {
+  const root = await fixture(t);
+  const result = await project(root, clang).build({ pgoDir: 'separate profiles' });
+  assert.deepEqual(result.configuration?.profileFiles, [join(root, 'separate profiles', 'merged.profdata')]);
+  assert.equal(existsSync(join(result.buildDir, 'pgo-data', 'merged.profdata')), false);
+  const prepared = await prepareBinaryPackage({ build: result, target: 'app', name: 'profiled-app',
+    rootDir: root, outputDir: 'artifacts', logsDir: 'validation', requirePgo: true,
+    validate: async ({ executable, env }) => {
+      const run = await runProcess([executable, '--input', join(root, 'training', 'first.data')], { cwd: root, env });
+      assert.equal(run.stdout.trim(), '295');
+    } });
+  assert((await stat(prepared.archive)).size > 0);
+});
 
 test('PGO validation and dry-run never train or create outputs', { skip: !available(gcc) }, async t => {
   const root = await fixture(t);
