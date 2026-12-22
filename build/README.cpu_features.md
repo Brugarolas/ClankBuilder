@@ -2,6 +2,7 @@
 
 `cpuFeatures: true` is the project/build default. Disable injection with
 `cpuFeatures: false`, `builder.setCPUFeatures(false)` or `--no-cpu-features`.
+This also disables automatic compiler ISA flags.
 The bootstrap project `cpu_features.build.ts` always disables it, including when
 build overrides are provided. Its own C sources never depend on the detector.
 
@@ -79,9 +80,51 @@ profile invalidates only the affected destination, and a warm build starts no
 Workers. `cpuFeatures: false` disables both native and assumed profile injection.
 Existing explicit `defines` can still override individual generated macros.
 
-The macros do not enable compiler intrinsics or change the ISA target. Specify
-compiler flags or function target attributes where your implementation needs them.
-For distributable binaries, use runtime dispatch or choose a deployment baseline.
+## Compiler instruction-set flags
+
+Clank automatically enables the detected/configured instruction sets for GNU-style
+Clang, GCC and MinGW C/C++ drivers. x86 uses individual options such as `-mavx2`,
+`-mfma`, `-mpclmul` and `-mavx512bf16`. AArch64 uses one combined
+`-march=armv8-a+...` argument, with Clang `-target-feature` arguments where an
+extension has no accepted `-march` spelling. ARM32 selects its available FPU and
+extensions without changing the floating-point ABI. Zig C/C++ cross compilation
+uses `-mcpu=baseline+...` and the selected destination's profile.
+
+Every x86 and ARM detector field is accounted for in exhaustive compiler catalogs.
+Some capabilities have no independent compiler switch: for example TSC, enhanced
+REP implementations, the second AVX512 FMA execution unit, OS ID-register access
+and generic timer events. They remain queryable. Compiler-version limitations
+are checked with tiny C and C++ object compilations, including the assembler;
+the generated target code is discarded and never executed. Ignored backend
+features are rejected even when the compiler exits successfully. A batched
+probe is split only when needed. Results are cached per process. `--verbose`
+lists enabled features for which the selected toolchain has no accepted option.
+`--dry-run` uses cached results or displays unverified candidates without
+launching compiler probes.
+
+Flags apply to C/C++ compilation and `TaskContext.compileFlags()`, including
+configure checks. Assembly and native Zig source compilation keep their explicit
+settings. MSVC-style drivers keep their existing behavior. The final arguments
+participate in normal compile/cache fingerprints; an unchanged build starts no
+compiler Workers.
+
+Explicit project or target `-march=...`, `-mcpu=...`, `-mfpu=...`, `--target`/
+`-target` or `-arch` settings suppress automatic ISA selection for that
+language/target. Other user flags follow the automatic options; for example
+`cFlags: ['-mno-avx2']` overrides the generated `-mavx2`. `defines` still changes
+the preprocessor macros only, and `getCpuFeatures()` describes hardware/OS
+capabilities even when an older compiler cannot enable a feature. Compilers
+can imply prerequisite extensions when enabling an ISA; configure a consistent
+deployment profile or choose an explicit baseline for distributed binaries.
+
+`cpuCompilerFlags(compiler, definitions)` exposes the same resolution to build
+scripts, returning `{ flags, unsupported }`. With `{ probe: false }` as its
+third argument it returns cached results or unverified candidate flags.
+
+Compiler references: [GCC x86](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html),
+[GCC AArch64](https://gcc.gnu.org/onlinedocs/gcc/AArch64-Options.html),
+[GCC ARM](https://gcc.gnu.org/onlinedocs/gcc/ARM-Options.html),
+[Clang arguments](https://clang.llvm.org/docs/ClangCommandLineReference.html).
 
 ## Macro catalog
 

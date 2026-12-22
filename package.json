@@ -1,6 +1,6 @@
 {
   "name": "clank-builder",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A tiny but powerful custom builder for C/C++/Zig projects made in TypeScript because I hate dealing with old CMake setups",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

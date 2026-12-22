@@ -10,6 +10,7 @@ import { parseDepfile, parseMsvcIncludes, ContentFingerprints, scanHeaders, vali
 import { ArtifactCache } from './src/artifact-cache.ts';
 import { acquireBuildLock, buildLockDirectory } from './src/build-lock.ts';
 import { cpuFeaturesForTarget, cpuFeaturesHeader } from './src/cpu-features.ts';
+import { cpuCompilerFlags, hasExplicitCpuTarget } from './src/cpu-compiler-flags.ts';
 import { createConfigureHeaderTask, type ConfigureHeaderOptions } from './src/configure.ts';
 import { createGeneratorTask } from './src/generators.ts';
 import { resolveBuildPath } from './src/build-path.ts';
@@ -476,7 +477,8 @@ export default class ProjectBuilder {
   }
 
   private makeUnits(target: Target, sources: readonly string[], dir: string, tc: ResolvedCompiler, profile: Profile, lto: LtoMode,
-    pgo: readonly string[] = [], cpuHeader?: string, zig?: ResolvedCompiler, zigEnv?: NodeJS.ProcessEnv, cpuDefinitions: Definitions = {}, cacheDir = dir): BuildUnit[] {
+    pgo: readonly string[] = [], cpuHeader?: string, zig?: ResolvedCompiler, zigEnv?: NodeJS.ProcessEnv, cpuDefinitions: Definitions = {}, cacheDir = dir,
+    cpuFlags: readonly string[] = []): BuildUnit[] {
     const includePaths = [...(this.settings.includeDirs ?? []), ...(target.includeDirs ?? [])].map(p => resolveBuildPath(this.root, dir, p));
     const platform = tc.targetPlatform ?? process.platform;
     const operatingSystem = platform === 'win32' ? 'windows' : platform === 'linux' ? 'linux' : platform === 'darwin' ? 'macos' : 'other';
@@ -521,8 +523,12 @@ export default class ProjectBuilder {
         return { source, object, depfile, args, includes: [...includePaths, ...inputs], zig: { cache, inputs, modules, env: zigEnv } };
       }
       const compiler = kind === 'cxx' ? tc.cxxCompiler : tc.cCompiler;
+      const userFlags = [...(this.settings.commonFlags ?? []),
+        ...(kind === 'cxx' ? [...(this.settings.cxxFlags ?? []), ...(target.cxxFlags ?? [])]
+          : [...(this.settings.cFlags ?? []), ...(target.cFlags ?? [])])];
       const flags = [
         ...compileOptions(tc, profile, lto, kind, target.pic ?? target.kind === 'shared', target.threads ?? this.settings.threads ?? false),
+        ...(kind !== 'asm' && !hasExplicitCpuTarget(userFlags) ? cpuFlags : []),
         ...(kind === 'asm' ? [] : pgo),
         ...asDefinitions(defines, isMsvc),
         ...(cpuHeader && kind !== 'asm' ? (isMsvc ? [`/FI${cpuHeader}`] : ['-include', cpuHeader]) : []),
@@ -1008,13 +1014,23 @@ export default class ProjectBuilder {
       // Otherwise a fresh Clang build rejects its own pgo-data as unowned.
       if (pgo === 'generate' && isClangDriver(tc)) await mkdir(pgoDir, { recursive: true });
     }
+    if (tc.name === 'zig') {
+      // Compiler capability probes use the same project-local caches as builds.
+      tc.env.ZIG_GLOBAL_CACHE_DIR ??= join(cacheDirectory, 'zig-global');
+      tc.env.ZIG_LOCAL_CACHE_DIR ??= join(cacheDir, 'zig', 'c');
+    }
     const cpuHeader = (options.cpuFeatures ?? this.settings.cpuFeatures ?? true) ? join(dir, 'clank-cpu-features.h') : undefined;
     let cpuDefinitions: Definitions = {};
+    let cpuFlags: readonly string[] = [];
     if (cpuHeader) {
       const definitions = await cpuFeaturesForTarget({ architecture: tc.hostArch,
         platform: tc.targetPlatform ?? process.platform, cross: !!crossTarget },
         this.settings.crossCpuFeatures ?? {}, options.crossCpuFeatures ?? {}, crossOptions?.crossCpuFeatures ?? {});
       cpuDefinitions = definitions;
+      const compilerFlags = await cpuCompilerFlags(tc, definitions, { probe: !options.dryRun });
+      cpuFlags = compilerFlags.flags;
+      if (verbose && compilerFlags.unsupported.length)
+        console.log(`[cpu] ${tc.name} has no accepted ISA option for: ${compilerFlags.unsupported.join(', ')}`);
       if (!options.dryRun) await writeIfChanged(cpuHeader, cpuFeaturesHeader(definitions));
     }
     const cachePath = join(cacheDir, 'cache.json');
@@ -1026,11 +1042,6 @@ export default class ProjectBuilder {
     const cacheOptions = options.cache === false || (options.cache === undefined && this.settings.cache === false)
       ? false : { ...(this.settings.cache || {}), ...(options.cache || {}) };
     const cacheEnabled = cacheOptions !== false;
-    if (tc.name === 'zig') {
-      // Keep Zig's C/C++ and native-language compiler caches project-local too.
-      tc.env.ZIG_GLOBAL_CACHE_DIR ??= join(cacheDirectory, 'zig-global');
-      tc.env.ZIG_LOCAL_CACHE_DIR ??= join(cacheDir, 'zig', 'c');
-    }
     const hash = new ContentFingerprints(cache.files, cacheEnabled && (cacheOptions ? cacheOptions.trustFileMetadata !== false : true));
     const includeState = new IncludeState(new Set([this.outputScanBase ?? this.outputBase, this.outputBase, cacheDirectory,
       buildLockDirectory(this.outputBase), pgoDir,
@@ -1146,6 +1157,8 @@ export default class ProjectBuilder {
             trackInputs: paths => { for (const path of paths) tracked.add(resolve(path)); },
             trackDirectories: paths => { for (const path of paths) directories.add(resolve(path)); },
             compileFlags: language => [...compileOptions(tc, profile, false, language, false, this.settings.threads ?? false),
+              ...(!hasExplicitCpuTarget([...this.settings.commonFlags ?? [],
+                ...(language === 'c' ? this.settings.cFlags ?? [] : this.settings.cxxFlags ?? [])]) ? cpuFlags : []),
               ...(cpuHeader ? tc.family === 'msvc' ? [`/FI${cpuHeader}`] : ['-include', cpuHeader] : []),
               ...asDefinitions(this.settings.defines, tc.family === 'msvc'),
               ...(this.settings.includeDirs ?? []).map(input => `${tc.family === 'msvc' ? '/I' : '-I'}${resolveInput(input)}`),
@@ -1233,7 +1246,7 @@ export default class ProjectBuilder {
         const sources = discovered.get(target.name)!;
         if (!sources.length) throw new Error(`Target ${target.name}: no source files matched`);
         const units = this.makeUnits(requiredPic.has(target.name) && target.pic === undefined ? { ...target, pic: true } : target,
-          sources, dir, tc, profile, lto, compilePgoArgs, cpuHeader, zig, zigEnv, cpuDefinitions, cacheDir);
+          sources, dir, tc, profile, lto, compilePgoArgs, cpuHeader, zig, zigEnv, cpuDefinitions, cacheDir, cpuFlags);
         unitsByTarget.set(target.name, units);
         targetData.set(target.name, { target, sources, objects: units.map(x => x.object), output: outputPath(dir, target, tc) });
         for (const unit of units) compilationCommands.push({ directory: this.root, file: unit.source, arguments: unit.args, output: unit.object });

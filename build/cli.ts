@@ -25,8 +25,8 @@ export function usage(): string {
   --max-load N             Optional system load threshold (POSIX)
   --no-adaptive            Disable live memory/load feedback
   --no-jobserver           Ignore the parent GNU make jobserver
-  --no-cpu-features        Disable automatic CPU feature macros
-  --cpu-features           Enable automatic CPU feature macros (default)
+  --no-cpu-features        Disable automatic CPU macros and ISA flags
+  --cpu-features           Enable automatic CPU macros and ISA flags (default)
   --no-cache               Disable persistent hashes and artifact restoration
   --cache-dir PATH         Clank artifact store (default: .clank-cache)
   --hash-all               Rehash file contents instead of trusting file metadata

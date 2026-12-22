@@ -203,7 +203,7 @@ export interface ProjectSettings {
   /** Average static value-profile counters per site for Clang PGO generation (default: 256). */
   pgoValueCountersPerSite?: number;
   pgoTraining?: PgoTraining;
-  /** Inject global CPU feature macros (default: true). Cross builds use assumed profiles. */
+  /** Inject CPU macros and supported C/C++ ISA flags (default: true). Cross builds use assumed profiles. */
   cpuFeatures?: boolean;
   /** Override cross-compilation CPU defaults; native detection is unaffected. */
   crossCpuFeatures?: CpuFeatureOverrides;

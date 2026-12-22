@@ -189,8 +189,11 @@ choice.
 ### CPU capabilities
 
 CPU feature macros are injected globally into C/C++ by default, as 1/0 booleans.
+Clang/GCC also receive supported ISA flags; Zig's C/C++ cross driver receives
+the corresponding CPU profile. Compiler and assembler support is probed before
+adding flags, and explicit CPU/architecture settings take precedence.
 Use `cpuFeatures: false`, `setCPUFeatures(false)` or `--no-cpu-features` to disable
-them. `cpu_arch.ts` exposes `getCpuFeatures()` and `hasCpuFeature(...)` for project
+both macros and ISA flags. `cpu_arch.ts` exposes `getCpuFeatures()` and `hasCpuFeature(...)` for project
 scripts. Run `npm run build:cpu-features:native` after checking out the sources;
 NPM packages include the detectors. Cross builds use configurable x86/ARM
 profiles; customize them with `crossCpuFeatures` globally or per destination and

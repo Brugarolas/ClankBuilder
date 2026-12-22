@@ -65,6 +65,11 @@ per-destination overrides. Aliases stay synchronized. Use
 assumed profile without loading the host detector. Native builds retain actual
 CPU detection. See [CPU feature profiles](README.cpu_features.md#editable-cross-compilation-profiles).
 
+The destination profile also selects the ISA flags for C/C++ compilation;
+Zig's Clang driver receives `-mcpu=baseline+...`. Host-only extensions are never
+copied into a cross target. Explicit CPU/architecture flags take precedence;
+`cpuFeatures: false` disables both automatic macros and ISA selection.
+
 ## FireZstd
 
 Place the **contents** of [`meta/zstd/lib`](https://github.com/meta/zstd/tree/dev/lib) under `FireZstd/lib/`, and copy `firezstd.build.ts` alongside the Clank Builder sources in `FireZstd/builder/`. The `ZSTD_TARGETS` constant controls exactly which platforms are built. Edit it to add or remove destinations, then run:

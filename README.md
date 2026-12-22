@@ -155,7 +155,7 @@ It builds LLVM Support, the TableGen libraries, `llvm-min-tblgen` and `llvm-tblg
 generates LLVM tables and compiles a C++ consumer. It invokes Clank and the native
 compiler directly. See [configuration/generator API and LLVM validation](build/README.configuration.md).
 
-### CPU feature macros and build-script API
+### CPU feature macros, compiler flags and build-script API
 
 Native C/C++ builds automatically receive global `CLANK_CPU_*` feature macros.
 They use **1 for true and 0 for false**, so `#if` works in both C and C++ without
@@ -190,9 +190,21 @@ Bun loads the appropriate shared library through `bun:ffi`; Node uses a small
 native probe built from the same C bridge. Capabilities are cached per process.
 A generated header is force-included in every C/C++ source, and its content is
 tracked by the incremental cache. Assembly sources do not receive that header.
-User `defines` can override individual CPU macros. This detection describes
-available CPU/OS capabilities; it does not add compiler ISA flags such as
-`-mavx2` or `-march=native`.
+User `defines` can override individual CPU macros.
+
+Clang and GCC (including MinGW) also receive the ISA flags for detected enabled
+features: for example `-mavx2`, `-mfma`, or an ARM `-march=armv8-a+...` extension
+list. Clank checks code generation and assembler acceptance with both the C and
+C++ compilers and omits unsupported options. Fine-grained Clang target features
+cover extensions without a driver spelling. Cross-compilation through Zig's
+C/C++ driver uses the equivalent `-mcpu=baseline+...` profile, without host ISA
+flags. Capabilities without a separate ISA option remain available as macros.
+
+Explicit `-march`, `-mcpu`, `-mfpu`, `--target`/`-target` or `-arch` settings select
+the target themselves and suppress automatic ISA flags for that language/target.
+Other explicit flags follow automatic flags, so options such as `-mno-avx2`
+retain normal compiler precedence. `cpuFeatures: false` / `--no-cpu-features`
+disables both macro injection and ISA flags. See the [compiler flag details](build/README.cpu_features.md#compiler-instruction-set-flags).
 
 Cross builds use editable deployment profiles instead of detecting the build
 host. x86_64 assumes AES, all SSE variants, AVX, AVX2, BMI/BMI2 and FMA3;

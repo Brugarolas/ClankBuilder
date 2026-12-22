@@ -81,9 +81,18 @@ test('real Zig cross builds apply project/build/destination profiles and invalid
 #if CLANK_CPU_ARM_AES || CLANK_CPU_ARM_NEON || CLANK_CPU_X86_VAES || CLANK_CPU_X86_AVX512 || CLANK_CPU_X86_FMA4
 #error Unexpected optional or foreign features
 #endif
+#if !defined(__AES__) || !defined(__FMA__) || !defined(__BMI__) || !defined(__BMI2__)
+#error Assumed x86 features must also be enabled in the compiler
+#endif
+#if CLANK_CPU_X86_AVX2 && !defined(__AVX2__)
+#error Configured AVX2 must enable AVX2 code generation
+#endif
 #elif defined(__aarch64__)
 #if !CLANK_CPU_ARM_NEON || CLANK_CPU_ARM_AES || CLANK_CPU_ARM_SVE || CLANK_CPU_ARM_SVE2 || CLANK_CPU_ARM_SME || CLANK_CPU_ARM_SME2 || CLANK_CPU_X86_AES
 #error Incorrect assumed ARM profile or project override
+#endif
+#if !defined(__ARM_NEON)
+#error Configured NEON must enable Advanced SIMD code generation
 #endif
 #endif
 int cpu_profile(void) { return CLANK_CPU_X86_AVX2 + 2 * CLANK_CPU_ARM_NEON; }
@@ -103,6 +112,14 @@ int cpu_profile(void) { return CLANK_CPU_X86_AVX2 + 2 * CLANK_CPU_ARM_NEON; }
     assert.match(await header('x86_64-windows-gnu'), /#define CLANK_CPU_X86_AVX2 1/);
     assert.match(await header('aarch64-linux-musl'), /#define CLANK_CPU_ARM_AES 0/);
     assert.match(await header('aarch64-linux-musl'), /#define CLANK_CPU_ARM_NEON 1/);
+    for (const triple of ['x86_64-linux-musl', 'aarch64-linux-musl', 'x86_64-windows-gnu']) {
+      const commands = JSON.parse(await readFile(join(first.crossTargets![triple].buildDir, 'compile_commands.json'), 'utf8'));
+      const flags = commands[0].arguments as string[];
+      const cpu = flags.find(flag => flag.startsWith('-mcpu=baseline+'));
+      assert.ok(cpu, triple);
+      if (triple.startsWith('x86_64')) assert.equal(cpu.split('+').includes('avx2'), triple.includes('windows'));
+      else assert.ok(cpu.split('+').includes('neon'));
+    }
     const warm = await builder.build({ crossCpuFeatures: overrides });
     assert.equal(warm.compiled, 0);
     assert.equal(warm.workers!.workersCreated, 0);
