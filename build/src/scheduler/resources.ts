@@ -1,8 +1,37 @@
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { freemem, totalmem, loadavg } from 'node:os';
 import type { SchedulerOptions } from '../types.ts';
 import type { JobPool } from '../graph/build-graph.ts';
 const MiB = 1024 * 1024;
+/** Soft reservation for C compilation, tasks and PGO processes, not an RSS cap. */
+export const DEFAULT_ACTION_MEMORY_MIB = 512;
+
+export function parseDarwinAvailableMemory(output: string): number | undefined {
+  const pageSize = /page size of (\d+) bytes/.exec(output);
+  const free = /^Pages free:\s+(\d+)\./m.exec(output);
+  const inactive = /^Pages inactive:\s+(\d+)\./m.exec(output);
+  const purgeable = /^Pages purgeable:\s+(\d+)\./m.exec(output);
+  if (!pageSize || !free || !inactive || !purgeable || Number(pageSize[1]) <= 0) return undefined;
+  const available = (Number(free[1]) + Number(inactive[1]) + Number(purgeable[1])) * Number(pageSize[1]);
+  return Number.isSafeInteger(available) ? available : undefined;
+}
+
+let darwinSample: { time: number; available?: number } | undefined;
+function darwinAvailableMemory(): number | undefined {
+  const now = performance.now();
+  if (!darwinSample || now - darwinSample.time >= 250) {
+    let available: number | undefined;
+    try {
+      available = parseDarwinAvailableMemory(execFileSync('/usr/bin/vm_stat', {
+        encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
+      }));
+    } catch { /* Fall back to the runtime or portable OS counters. */ }
+    darwinSample = { time: now, available };
+  }
+  return darwinSample.available;
+}
+
 export interface ResourceSnapshot { readonly totalMiB: number; readonly availableMiB: number; readonly load: number; }
 export function resourceSnapshot(): ResourceSnapshot {
   let total = totalmem();
@@ -16,7 +45,12 @@ export function resourceSnapshot(): ResourceSnapshot {
   const constrained = process.constrainedMemory?.();
   if (constrained && constrained < total) total = constrained;
   const processAvailable = process.availableMemory?.();
-  if (typeof processAvailable === 'number' && Number.isFinite(processAvailable)) available = Math.min(available, processAvailable);
+  const hasProcessAvailable = typeof processAvailable === 'number' && Number.isFinite(processAvailable) && processAvailable >= 0;
+  if (process.platform === 'darwin') {
+    // macOS keeps reusable pages inactive/purgeable. Older runtimes (including
+    // Bun 1.2) report only free pages even through process.availableMemory().
+    available = darwinAvailableMemory() ?? (hasProcessAvailable ? processAvailable : available);
+  } else if (hasProcessAvailable) available = Math.min(available, processAvailable);
   return { totalMiB: Math.max(1, total / MiB), availableMiB: Math.max(0, Math.min(available, total) / MiB), load: loadavg()[0] };
 }
 export interface ResourcePolicy {

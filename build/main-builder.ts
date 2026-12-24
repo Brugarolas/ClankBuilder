@@ -21,7 +21,7 @@ import { zigDependencies, zigCImportDependencies } from './src/zig.ts';
 import { arch as hostArchitecture, normalizeArchitecture } from './arch.ts';
 import { BuildGraph, artifactKey } from './src/graph/build-graph.ts';
 import { schedule, type SchedulerReport } from './src/scheduler/scheduler.ts';
-import { resourcePolicy } from './src/scheduler/resources.ts';
+import { DEFAULT_ACTION_MEMORY_MIB, resourcePolicy } from './src/scheduler/resources.ts';
 import { WorkerPool, type WorkerLease } from './src/scheduler/worker-pool.ts';
 import { openJobserver } from './src/scheduler/jobserver.ts';
 import { mergeGccProfiles } from './src/pgo-workers.ts';
@@ -842,7 +842,7 @@ export default class ProjectBuilder {
       if (options.dryRun) { console.log(`[dry-run] ${displayCommand(command)}`); continue; }
       trainingGraph.add({ id: `profile:${index}`, kind: 'profile', label: run.file,
         inputs: [run.file, generated.outputs[target.name]], outputs: [], dependencies: [],
-        estimateMs: 1000, resources: { pool: 'profile', cpu: 1, memoryMiB: training.memoryMiB ?? 256 },
+        estimateMs: 1000, resources: { pool: 'profile', cpu: 1, memoryMiB: training.memoryMiB ?? DEFAULT_ACTION_MEMORY_MIB },
         run: async () => {
           const lease = await workers!.acquire(abort.signal);
           try {
@@ -896,7 +896,7 @@ export default class ProjectBuilder {
         const graph = new BuildGraph();
         graph.add({ id: 'merge:llvm', kind: 'profile', label: 'Merge LLVM profiles',
           inputs: profiles, outputs: [merged], dependencies: [], estimateMs: 200,
-          resources: { pool: 'profile', cpu: 1, memoryMiB: 512 },
+          resources: { pool: 'profile', cpu: 1, memoryMiB: DEFAULT_ACTION_MEMORY_MIB },
           run: async () => (await workers!.run({ argv: [profdata, 'merge', rawDir, '-o', merged],
             cwd: this.root, env: tc.env }, { printOutput: true })).durationMs });
         const server = openJobserver(policy.jobserver, tc.env, message => console.warn(`[scheduler] ${message}`));
@@ -1146,7 +1146,7 @@ export default class ProjectBuilder {
       }
       (task.phase === 'build' ? graph : taskGraph).add({ id, kind: 'generate', label: name, inputs: [...inputs, ...discovered], outputs,
         dependencies: dependencyTasks.filter(dep => !completedTasks.has(dep) && (this.tasks.get(dep)?.phase === 'build') === (task.phase === 'build')).map(dep => `task:${dep}`),
-        resources: { pool: 'task', cpu: task.cpuWeight ?? 1, memoryMiB: task.memoryMiB ?? 256 }, estimateMs: estimate(id, 500),
+        resources: { pool: 'task', cpu: task.cpuWeight ?? 1, memoryMiB: task.memoryMiB ?? DEFAULT_ACTION_MEMORY_MIB }, estimateMs: estimate(id, 500),
         run: async () => {
           if (options.dryRun) { console.log(`[dry-run] task: ${name}`); completedTasks.add(name); return; }
           const tracked = new Set<string>(), directories = new Set<string>();
@@ -1262,7 +1262,7 @@ export default class ProjectBuilder {
             inputs: [...new Set([unit.source, ...(unit.zig?.inputs ?? []), ...Object.values(unit.zig?.modules ?? {}), ...(previous?.dependencies ?? [])])],
             outputs: tc.family === 'gnu' || unit.zig ? [unit.object, unit.depfile] : [unit.object],
             dependencies: [...this.taskNames(target.tasks ?? [])].filter(name => this.tasks.get(name)?.phase === 'build' && !completedTasks.has(name)).map(name => `task:${name}`),
-            resources: { pool: 'compile', cpu: 1, memoryMiB: target.compileMemoryMiB ?? (kind === 'zig' ? 1024 : kind === 'cxx' ? 768 : kind === 'asm' ? 64 : 256) },
+            resources: { pool: 'compile', cpu: 1, memoryMiB: target.compileMemoryMiB ?? (kind === 'zig' ? 1024 : kind === 'cxx' ? 768 : kind === 'asm' ? 64 : DEFAULT_ACTION_MEMORY_MIB) },
             estimateMs: estimate(id, kind === 'cxx' ? 2000 : 500),
             run: async () => {
               const outputs = tc.family === 'gnu' || unit.zig ? [unit.object, unit.depfile] : [unit.object];

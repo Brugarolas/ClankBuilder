@@ -257,6 +257,12 @@ bounded by the ready actions and those limits. Override it with `jobs` / `--jobs
 `scheduler.pools` or `--compile-jobs`, `--archive-jobs`, `--link-jobs`,
 `--task-jobs` and `--pgo-jobs`. Every pool defaults to the global job count.
 
+C compilation, task callbacks and PGO processes reserve 512 MiB per active
+action by default. These estimates guide scheduling; Clank imposes no per-thread
+RSS limit. On macOS, the adaptive scheduler counts reclaimable memory as available
+so a low free-page count does not unnecessarily serialize the build. See
+[scheduler memory settings](build/README.scheduler.md) for estimates and overrides.
+
 PGO runs independent training inputs on separate Workers concurrently. Clang
 uses a unique raw profile name for each input/process; GCC uses an isolated
 counter directory per Worker, then merges those trees in a parallel balanced

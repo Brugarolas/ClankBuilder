@@ -52,7 +52,15 @@ const builder = new ProjectBuilder({
 });
 ```
 
-Targets may override `compileMemoryMiB`, `linkMemoryMiB` and `linkCpuWeight`. Build tasks may set `memoryMiB` and `cpuWeight`. Default estimates: C 256 MiB, C++ 768 MiB, assembly 64 MiB, archive 128 MiB, normal link 1024 MiB, LTO link 2048 MiB, task 256 MiB. LTO links reserve two CPU slots, other actions one, capped by the global job count. The default reserve is min(1024 MiB, 15% of detected memory).
+Targets may override `compileMemoryMiB`, `linkMemoryMiB` and `linkCpuWeight`. Build tasks may set `memoryMiB` and `cpuWeight`. Default estimates: C 512 MiB, C++ 768 MiB, Zig 1024 MiB, assembly 64 MiB, archive 128 MiB, normal link 1024 MiB, LTO link 2048 MiB, task/PGO training/profile merge 512 MiB. LTO links reserve two CPU slots, other actions one, capped by the global job count. The default reserve is min(1024 MiB, 15% of detected memory).
+
+On macOS, available memory includes free, inactive and purgeable pages, sampled
+with `vm_stat` at most once per 250 ms. Using only `os.freemem()` can force a
+build to run serially while reclaimable memory is available; older Bun versions
+also report only free pages through `process.availableMemory()`. If `vm_stat`
+is unavailable, Clank falls back to the runtime's available-memory counter or
+`os.freemem()`. Linux continues to use `MemAvailable` and runtime/container
+limits. The total configured budget and system reserve apply to every platform.
 
 These are scheduling estimates, not measured per-process RSS or enforced memory/thread limits. If no action fits and nothing is running, one action runs alone with a warning instead of deadlocking. Compiler/linker internal threading is not controlled by the scheduler. Live load checks are meaningful on POSIX, not Windows. FIFO jobserver tokens are returned on completion and ordinary failures; abrupt termination is not handled by a dedicated signal supervisor. Inherited anonymous pipe and Windows semaphore jobservers fall back to serial execution; they are not full protocol implementations.
 

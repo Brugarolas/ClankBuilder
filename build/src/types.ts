@@ -23,7 +23,7 @@ export interface PgoTrainingOptions {
   readonly gcovTool?: string;
   /** Maximum concurrent training inputs (defaults to the global job limit). */
   readonly jobs?: number;
-  /** Memory reservation per training process in MiB (default: 256). */
+  /** Memory reservation per training process in MiB (default: 512; not an RSS cap). */
   readonly memoryMiB?: number;
 }
 
@@ -83,8 +83,9 @@ export interface Target {
   readonly pic?: boolean;
   readonly threads?: boolean;
   readonly tasks?: readonly string[];
-  /** Estimated memory reservation per compilation/link action, in MiB. */
+  /** Soft compilation reservation in MiB (C: 512, C++: 768, Zig: 1024, assembly: 64). */
   readonly compileMemoryMiB?: number;
+  /** Soft link reservation in MiB (archive: 128, link: 1024, LTO link: 2048). */
   readonly linkMemoryMiB?: number;
   readonly linkCpuWeight?: number;
 }
@@ -127,6 +128,7 @@ export interface BuildTask {
   /** Additional tool/configuration files and environment variables affecting this callback. */
   readonly tools?: readonly FileInput[];
   readonly envInputs?: readonly string[];
+  /** Soft memory reservation in MiB (default: 512). */
   readonly memoryMiB?: number;
   readonly cpuWeight?: number;
   /** prepare is the legacy pre-discovery phase; build tasks share the compilation DAG. */

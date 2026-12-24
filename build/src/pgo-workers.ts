@@ -4,7 +4,7 @@ import { BuildGraph } from './graph/build-graph.ts';
 import { collectFiles, hasProfileData } from './pgo.ts';
 import { openJobserver } from './scheduler/jobserver.ts';
 import { schedule, type SchedulerReport } from './scheduler/scheduler.ts';
-import type { ResourcePolicy } from './scheduler/resources.ts';
+import { DEFAULT_ACTION_MEMORY_MIB, type ResourcePolicy } from './scheduler/resources.ts';
 import type { WorkerPool } from './scheduler/worker-pool.ts';
 
 /** Merge isolated GCC counter trees in a balanced DAG, then restore GCC's object paths. */
@@ -27,7 +27,7 @@ export async function mergeGccProfiles(options: {
       const output = join(sessionDir, `merged-${index++}`);
       graph.add({ id: output, kind: 'profile', label: 'Merge GCC profiles',
         inputs, outputs: [output], dependencies: [], estimateMs: 200,
-        resources: { pool: 'profile', cpu: 1, memoryMiB: 256 },
+        resources: { pool: 'profile', cpu: 1, memoryMiB: DEFAULT_ACTION_MEMORY_MIB },
         run: async () => {
           const result = await workers.run({ argv: [gcovTool, 'merge', ...inputs, '-o', output], cwd: root, env }, { printOutput: true });
           if (!(await collectFiles(output, '.gcda')).length) throw new Error('gcov-tool did not produce merged profiles.');

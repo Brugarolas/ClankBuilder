@@ -1,6 +1,6 @@
 {
   "name": "clank-builder",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "A tiny but powerful custom builder for C/C++/Zig projects made in TypeScript because I hate dealing with old CMake setups",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -31,7 +31,7 @@
     "test": "node --experimental-strip-types --test build/tests/*.test.ts",
     "test:npm": "bun test scripts/upload_npm.test.ts",
     "upload:login": "npm login",
-    "upload:npm": "bun run scripts/upload_npm.ts",
+    "upload:npm": "npm login && bun run scripts/upload_npm.ts",
     "upload:npm:build_only": "bun run scripts/upload_npm.ts --build-only",
     "upload:npm:dry_run": "bun run scripts/upload_npm.ts --dry-run",
     "build:cpu-features": "bun run build/cpu_features.build.ts",
