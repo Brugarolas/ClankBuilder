@@ -365,6 +365,7 @@ or `bun test build/tests/incremental.test.ts`.
 - `compile_commands.json` generated alongside the build. No global prototype modifications or monkey patches.
 - Programmatic API plus a small CLI (`--run`, `--clean`, `--jobs`, `--target`, `--rebuild`, `--dry-run`, `--verbose`, etc.).
 - Strict failures on compiler errors; never silently report a successful build after a failed compiler invocation.
+- Failure messages retain both stdout and stderr. Parallel builds report all failed actions already running when the first failure occurs, including without `--verbose`, under Node and Bun.
 - Cross-compilation available as an option, but it requires to have Zig compiler installed on your system.
 
 ## Tested binary archives

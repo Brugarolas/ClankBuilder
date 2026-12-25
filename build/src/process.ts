@@ -16,7 +16,8 @@ export class CommandError extends Error {
     stdout: string,
     stderr: string,
   ) {
-    super(`Command failed (exit ${exitCode ?? 'signal'}): ${displayCommand(command)}\n${stderr || stdout}`);
+    const output = stdout + (stdout && stderr && !stdout.endsWith('\n') ? '\n' : '') + stderr;
+    super(`Command failed (exit ${exitCode ?? 'signal'}): ${displayCommand(command)}\n${output}`);
 
     this.name = 'CommandError';
     this.command = command;

@@ -88,6 +88,7 @@ export async function schedule(plan: BuildPlan, policy: ResourcePolicy, server: 
   const pools: Record<JobPool, number> = { compile: 0, archive: 0, link: 0, task: 0, profile: 0 };
   let cpu = 0, memory = 0, completed = 0, peakActive = 0, peakCpu = 0, peakReservedMiB = 0;
   let failed = false; let failure: unknown;
+  const failures: unknown[] = [];
   const cost = (node: PlannedAction) => Math.min(policy.jobs, node.action.resources.cpu);
   const launch = (node: PlannedAction, lease: JobLease): void => {
     const r = node.action.resources;
@@ -100,7 +101,11 @@ export async function schedule(plan: BuildPlan, policy: ResourcePolicy, server: 
     void work.then(result => { completions.push(result); notify?.(); });
     peakActive = Math.max(peakActive, active.size); peakCpu = Math.max(peakCpu, cpu); peakReservedMiB = Math.max(peakReservedMiB, memory);
   };
-  const fail = (error: unknown): void => { if (!failed) { failed = true; failure = error; } };
+  const fail = (error: unknown): void => {
+    if (!failed) { failed = true; failure = error; }
+    // Completion failures are observed before dispatch, then settled below.
+    if (!failures.includes(error)) failures.push(error);
+  };
   const settle = (result: Completion): void => {
     const { node, lease } = result; const r = node.action.resources;
     active.delete(node.action.id); cpu -= cost(node); memory -= r.memoryMiB; pools[r.pool]--;
@@ -173,6 +178,9 @@ export async function schedule(plan: BuildPlan, policy: ResourcePolicy, server: 
         if (tokenBlocked) timer = setTimeout(wake, 50);
       });
     }
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, failures.map(error => error instanceof Error ? error.message : String(error)).join('\n\n'));
   }
   if (failed) throw failure;
   if (completed !== plan.nodes.size) throw new Error(`Incomplete build graph: ${completed}/${plan.nodes.size}`);
