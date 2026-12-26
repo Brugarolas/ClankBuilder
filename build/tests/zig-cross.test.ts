@@ -77,11 +77,15 @@ test('registered platform matrix plans correct Mach-O, ELF and PE artifacts', as
       assert.ok(child.outputs.main.endsWith('main' + suffix));
       assert.ok(child.outputs.shared.endsWith('shared' + libExtension) || child.outputs.shared.endsWith('libshared' + libExtension));
       assert.ok(child.outputs.core.endsWith('libcore.a'));
+      if (triple.includes('windows')) assert.ok(child.importLibraries?.shared.endsWith('shared.dll.a'));
+      else assert.deepEqual(child.importLibraries, {});
       assert.ok(child.buildDir.includes(triple));
       assert.equal(result.outputs[`${triple}:core`], child.outputs.core);
       assert.match(messages.join('\n'), new RegExp(`-target ${triple}`));
     }
     assert.match(messages.join('\n'), /zig ar rcs/);
+    assert.match(messages.join('\n'), /-Wl,-install_name,@rpath\/libshared.dylib/);
+    assert.match(messages.join('\n'), /-Wl,-soname,libshared.so/);
   } finally { rmSync(root, { force: true, recursive: true }); }
 });
 

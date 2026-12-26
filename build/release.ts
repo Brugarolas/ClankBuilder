@@ -1,4 +1,4 @@
-/** Stage, validate and archive the exact executable returned by a build. Never publishes. */
+/** Stage, validate and archive the exact executable or shared library returned by a build. */
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
@@ -11,6 +11,11 @@ import { runProcess } from './src/process.ts';
 import { bundleWindowsRuntime, type WindowsRuntimeOptions } from './src/windows-runtime.ts';
 
 export interface BinaryPackageContext {
+  /** Staged executable or shared library. */
+  readonly binary: string;
+  /** Staged Windows import library, when the target produces one. */
+  readonly importLibrary?: string;
+  /** Alias for binary, retained for executable package callbacks. */
   readonly executable: string;
   readonly directory: string;
   readonly rootDir: string;
@@ -28,6 +33,8 @@ export interface BinaryPackageOptions {
   readonly rootDir?: string;
   readonly outputDir: string;
   readonly logsDir: string;
+  /** Default: ZIP for Windows targets, tar.gz elsewhere. */
+  readonly format?: 'zip' | 'tar.gz';
   readonly files?: readonly { readonly source: string; readonly destination: string }[];
   readonly requirePgo?: boolean;
   /** Defaults to the build's runtime/compiler directory on Windows. */
@@ -64,12 +71,20 @@ export async function verifyPgoProfiles(build: BuildResult): Promise<void> {
   }
 }
 
-/** Uses system tar: GNU/BSD for tar.gz, BSD tar (included in Windows) for ZIP. */
+/** Uses system tar, with Info-ZIP as the ZIP fallback on hosts with GNU tar. */
 export async function archiveBinaryPackage(directory: string, archive: string, format: 'zip' | 'tar.gz'): Promise<void> {
   const argv = format === 'zip' ? ['tar', '--format=zip', '-cf', resolve(archive)] : ['tar', '-czf', resolve(archive)];
-  await runProcess([...argv, '-C', dirname(directory), '--', basename(directory)], {
-    cwd: dirname(directory), env: { ...process.env, COPYFILE_DISABLE: '1' },
-  });
+  const options = { cwd: dirname(directory), env: { ...process.env, COPYFILE_DISABLE: '1' } };
+  try { await runProcess([...argv, '-C', dirname(directory), '--', basename(directory)], options); }
+  catch (error) {
+    if (format !== 'zip') throw error;
+    await rm(archive, { force: true });
+    try { await runProcess(['zip', '-q', '-r', resolve(archive), basename(directory)], options); }
+    catch (fallback) {
+      throw new AggregateError([error, fallback], 'ZIP packaging requires BSD tar or the zip command.\n' +
+        [error, fallback].map(cause => cause instanceof Error ? cause.message : String(cause)).join('\n'));
+    }
+  }
 }
 
 /** Prepare a native binary distribution using temporary staging and a validation gate. */
@@ -95,6 +110,14 @@ export async function prepareBinaryPackage(options: BinaryPackageOptions): Promi
     await copyFile(original, executable);
     await chmod(executable, 0o755);
     const destinations = new Set([basename(executable).toLowerCase(), 'build-info.json']);
+    let importLibrary: string | undefined;
+    const originalImportLibrary = build.importLibraries?.[options.target];
+    if (originalImportLibrary) {
+      importLibrary = join(directory, basename(originalImportLibrary));
+      if (destinations.has(basename(importLibrary).toLowerCase())) throw new Error('Duplicate import library package destination');
+      destinations.add(basename(importLibrary).toLowerCase());
+      await copyFile(originalImportLibrary, importLibrary);
+    }
     for (const file of options.files ?? []) {
       const destination = resolve(directory, file.destination), rest = relative(directory, destination);
       const key = rest.toLowerCase();
@@ -116,7 +139,7 @@ export async function prepareBinaryPackage(options: BinaryPackageOptions): Promi
       const systemRoot = Object.entries(env).find(([key]) => key.toLowerCase() === 'systemroot')?.[1];
       env.PATH = [directory, rootDir, ...(systemRoot ? [join(systemRoot, 'System32')] : [])].join(delimiter);
     }
-    const validation = await options.validate?.({ executable, directory, rootDir, logsDir,
+    const validation = await options.validate?.({ binary: executable, importLibrary, executable, directory, rootDir, logsDir,
       platform: targetPlatform, architecture: build.arch, env });
     const metadata = { ...options.metadata, ...validation,
       platform: ({ win32: 'windows', darwin: 'macos' } as Partial<Record<NodeJS.Platform, string>>)[targetPlatform] ?? targetPlatform,
@@ -129,7 +152,7 @@ export async function prepareBinaryPackage(options: BinaryPackageOptions): Promi
       pgo_profiles: build.configuration?.profileFiles,
       binary_sha256: await sha256File(executable) };
     await writeFile(join(directory, 'build-info.json'), JSON.stringify(metadata, null, 2) + '\n');
-    const format = targetPlatform === 'win32' ? 'zip' : 'tar.gz';
+    const format = options.format ?? (targetPlatform === 'win32' ? 'zip' : 'tar.gz');
     const archive = join(output, `${options.name}.${format}`), checksum = `${archive}.sha256`;
     const stagedArchive = join(stage, basename(archive)), stagedChecksum = `${stagedArchive}.sha256`;
     await archiveBinaryPackage(directory, stagedArchive, format);

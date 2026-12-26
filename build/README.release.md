@@ -6,6 +6,19 @@ and writes an archive and SHA-256 companion file. It never publishes or uploads.
 It uses the `BuildResult` returned by `build()` or `runBuildCli()`; consumers should
 not reconstruct binary or profile paths from build directory names.
 
+Shared libraries use the same API. Select the shared target and use
+`format: 'zip'` to create a ZIP on every host. `BuildResult.importLibraries`
+records Windows import libraries (`.dll.a` or `.lib`); the selected target's
+import library is staged automatically beside its DLL. Validation callbacks can
+use `binary` (the executable or shared library), `importLibrary` and `directory`
+to compile an external consumer against the staged headers and library.
+`executable` remains an alias for `binary` for existing callbacks.
+
+PGO for a shared library uses an ordinary training executable that depends on
+the shared target. Both phases include the library and its dependencies. Unix
+shared libraries record a relocatable `@rpath` install name on macOS or a basename
+SONAME on Linux; application consumers still configure their runtime search path.
+
 ```ts
 import ProjectBuilder, { prepareBinaryPackage, validateBinary } from 'clank-builder';
 
@@ -61,9 +74,10 @@ system directory or a custom `readImports` callback. The validation environment'
 PATH includes only the staging directory, project root and System32 so an
 installed toolchain cannot hide a missing DLL.
 
-Archives use the host's `tar`: GNU/BSD tar for `.tar.gz` on Unix, and BSD tar for
-`.zip` on Windows. Modern Windows includes BSD tar. Packaging a Windows result
-from another OS also requires BSD tar for ZIP creation; a validation callback
+Archives default to `.zip` for Windows targets and `.tar.gz` elsewhere;
+`format: 'zip' | 'tar.gz'` overrides this. They use the host's `tar`, falling back
+to the `zip` command for ZIP creation when tar does not support that format
+(such as GNU tar). Modern macOS and Windows include BSD tar. A validation callback
 that runs the binary must execute on a compatible host. Other Unix shared
 libraries are not bundled automatically. `inspectBinaryHeader`, `verifyBinary`,
 `verifyPgoProfiles`, `bundleWindowsRuntime` and `sha256File` are independently

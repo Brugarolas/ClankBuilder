@@ -604,7 +604,9 @@ export default class ProjectBuilder {
         : `-Wl,-rpath,${target.kind === 'shared' ? '$ORIGIN' : '$ORIGIN/../lib'}`] : [];
     return [driver, ...(isCxx ? (tc.cxxCompilerArgs ?? []) : (tc.cCompilerArgs ?? [])), ...units.map(x => x.object), ...dependencyOutputs,
       ...[...libs].flatMap(l => systemLib(l, tc)),
-      ...((target.kind === 'shared') ? [platform === 'darwin' ? '-dynamiclib' : '-shared'] : []),
+      ...((target.kind === 'shared') ? [platform === 'darwin' ? '-dynamiclib' : '-shared',
+        ...(platform === 'darwin' ? [`-Wl,-install_name,@rpath/${basename(output)}`] :
+          platform === 'linux' ? [`-Wl,-soname,${basename(output)}`] : [])] : []),
       // GNU Windows drivers use winpthreads too (MSVC returned above).
       ...(threadEnabled ? ['-pthread'] : []), ...ltoFlags(lto, tc), ...pgo, ...(tc.name === 'clang' && lto && platform === 'linux' ? ['-fuse-ld=lld'] : []), ...rpath,
       ...(target.kind === 'shared' && (tc.targetPlatform ?? process.platform) === 'win32' ? [`-Wl,--out-implib,${join(dir, 'lib', validateName(target.outputName ?? target.name) + '.dll.a')}`] : []),
@@ -1513,6 +1515,9 @@ export default class ProjectBuilder {
     const incremental = { ...hash.statistics, restoredObjects, restoredLinks };
     if (verbose) console.log(`[cache] ${incremental.reusedHashes} file hashes reused, ${incremental.bytesRead} bytes hashed, ${restoredObjects} objects and ${restoredLinks} archives restored`);
     return { outputs: Object.fromEntries([...targetData].map(([name, data]) => [name, data.output])),
+      importLibraries: Object.fromEntries([...targetData].filter(([, data]) =>
+        data.target.kind === 'shared' && (tc.targetPlatform ?? process.platform) === 'win32').map(([name, data]) =>
+        [name, join(dir, 'lib', validateName(data.target.outputName ?? name) + (tc.family === 'msvc' ? '.lib' : '.dll.a'))])),
       compiled, reused, linked, durationMs, scheduler: report, incremental,
       toolchain: tc.name, arch: tc.hostArch, buildDir: dir, cacheDir,
       configuration: { profile, lto, pgo, profileFiles: profileInputs },

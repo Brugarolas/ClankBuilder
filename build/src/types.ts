@@ -268,6 +268,8 @@ export interface CrossTargetOptions {
 
 export interface BuildResult {
   readonly outputs: Readonly<Record<string, string>>;
+  /** Link-time import libraries for Windows shared targets, keyed by target name. */
+  readonly importLibraries?: Readonly<Record<string, string>>;
   readonly compiled: number;
   readonly reused: number;
   readonly linked: number;
